@@ -2,7 +2,6 @@ const model = 'gemini-3.5-flash-lite';
 
 async function check() {
   const apiKey = process.env.COUSREDETECTIVE_GEMINI_SMOKE_KEY;
-  // const apiKey = "AQ.Ab8RN6LtsO5BC-5hn83GSKyljQnLPo91mp5I3IoJ9PlReMPFfg";
   if (process.argv[2] !== '--billing-unlinked' || !apiKey) {
     console.error('Verify the project is on Free with billing unlinked, then supply a temporary process key and --billing-unlinked.');
     return 2;
