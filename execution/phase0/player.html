@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CousreDetective playback probe</title>
+  <style>
+    body { background: #18241F; color: #E5EEE4; font: 1rem system-ui; margin: 1rem; }
+    a { color: #A5BE91; }
+    iframe { display: block; border: 0; width: min(640px, 100%); min-width: 200px; height: 360px; }
+  </style>
+</head>
+<body>
+  <h1>CousreDetective playback probe</h1>
+  <p>Seek target: 15 s. Pause target: 25 s.</p>
+  <div id="player"></div>
+  <p><button id="play" type="button" disabled>Play test segment</button></p>
+  <p id="status" role="status">Loading YouTube IFrame API</p>
+  <p><a target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=VIDEO_ID&amp;t=15s">Open on YouTube</a></p>
+  <script>
+    'use strict';
+    const start = 15;
+    const end = 25;
+    const play = document.querySelector('#play');
+    let player;
+    let checking = false;
+    let seekConfirmed = false;
+    let requestedPause = false;
+    let previousTime;
+    let timeout;
+
+    function report(message) {
+      document.querySelector('#status').textContent = message;
+      window.webkit?.messageHandlers?.probe?.postMessage(message);
+      window.chrome?.webview?.postMessage(message);
+    }
+
+    window.onYouTubeIframeAPIReady = () => {
+      clearTimeout(timeout);
+      report('IFRAME_SCRIPT_READY');
+      timeout = setTimeout(() => report('EMBED_TIMEOUT'), 30000);
+      player = new YT.Player('player', {
+        videoId: 'VIDEO_ID',
+        playerVars: { origin: 'PLAYER_ORIGIN', controls: 1 },
+        events: {
+          onReady() {
+            clearTimeout(timeout);
+            play.disabled = false;
+            report('PLAYER_READY');
+          },
+          onError(event) {
+            clearTimeout(timeout);
+            checking = false;
+            report('EMBED_ERROR ' + event.data);
+          },
+          onAutoplayBlocked() {
+            clearTimeout(timeout);
+            checking = false;
+            report('PLAYBACK_BLOCKED');
+          },
+          onStateChange(event) {
+            if (requestedPause && event.data === YT.PlayerState.PAUSED) {
+              clearTimeout(timeout);
+              const position = player.getCurrentTime();
+              const result = seekConfirmed && position >= end - 0.25 && position <= end + 2
+                ? 'SEGMENT_PASS' : 'SEGMENT_FAIL';
+              requestedPause = false;
+              report(result + ' duration=' + player.getDuration() + ' paused_at=' + position.toFixed(2));
+            }
+          },
+        },
+      });
+    };
+
+    function playSegment(mute) {
+      clearTimeout(timeout);
+      checking = true;
+      seekConfirmed = false;
+      requestedPause = false;
+      previousTime = undefined;
+      timeout = setTimeout(() => {
+        checking = false;
+        requestedPause = false;
+        report('SEGMENT_TIMEOUT');
+      }, 45000);
+      if (mute) player.mute();
+      player.seekTo(start, true);
+      player.playVideo();
+    }
+
+    play.addEventListener('click', () => playSegment(false));
+
+    function startVisibleProbe() {
+      const frame = player.getIframe().getBoundingClientRect();
+      const visibleWidth = Math.max(0, Math.min(innerWidth, frame.right) - Math.max(0, frame.left));
+      const visibleHeight = Math.max(0, Math.min(innerHeight, frame.bottom) - Math.max(0, frame.top));
+      if (document.visibilityState !== 'visible'
+          || visibleWidth * visibleHeight <= frame.width * frame.height / 2) return false;
+      playSegment(true);
+      return true;
+    }
+
+    setInterval(() => {
+      if (!checking || player?.getPlayerState() !== YT.PlayerState.PLAYING) return;
+      const currentTime = player.getCurrentTime();
+      if (!seekConfirmed && currentTime >= start - 2 && currentTime <= start + 2
+          && previousTime !== undefined && currentTime > previousTime) {
+        seekConfirmed = true;
+        report('SEEK_AND_PLAY_CONFIRMED at=' + currentTime.toFixed(2));
+      }
+      previousTime = currentTime;
+      if (currentTime >= end) {
+        checking = false;
+        requestedPause = true;
+        player.pauseVideo();
+      }
+    }, 100);
+
+    const api = document.createElement('script');
+    api.src = 'https://www.youtube.com/iframe_api';
+    api.onerror = () => {
+      clearTimeout(timeout);
+      report('IFRAME_SCRIPT_ERROR');
+    };
+    timeout = setTimeout(() => report('IFRAME_SCRIPT_TIMEOUT'), 15000);
+    document.head.append(api);
+  </script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+credentials.json
+.tmp/
+.DS_Store
+node_modules/
+dist/
+target/
+execution/phase0/windows/bin/
+execution/phase0/windows/obj/
+PLAN.md
+AGENTS.md
