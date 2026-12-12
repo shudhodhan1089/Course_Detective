@@ -1,5 +1,7 @@
 # Architecture
 
+Start each project task at the [Obsidian project index](../knowledge/CousreDetective.md) for decisions, prior test evidence and open work. Read the linked notes before changing the implementation and update them after meaningful work. [Project memory workflow](../knowledge/Project%20memory%20workflow.md)
+
 Use [the master specification](../CousreDetective-PLAN.md) and [phase sequence](../PLAN.md) to select the current work. Read the relevant domain directive and its entry criteria before implementation.
 
 - **Directives** hold product and operations procedures. Changes to the product contract belong in the master specification.

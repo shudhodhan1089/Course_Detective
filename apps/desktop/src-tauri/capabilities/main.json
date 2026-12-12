@@ -1,0 +1,22 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The local library can read selected captions and launch the YouTube fallback.",
+  "local": true,
+  "webviews": ["main"],
+  "permissions": [
+    "allow-list-courses",
+    "allow-create-course",
+    "allow-get-course",
+    "allow-set-lesson-completed",
+    "allow-update-course",
+    "allow-delete-course",
+    "allow-list-lesson-cues",
+    "allow-open-lesson-player",
+    "dialog:allow-open",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{"url": "https://www.youtube.com/watch[?]v=*"}]
+    }
+  ]
+}

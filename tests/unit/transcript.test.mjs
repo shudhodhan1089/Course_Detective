@@ -53,6 +53,24 @@ test('rejects invalid timestamps, reversed ranges, descending order, missing cue
   await assert.rejects(collect(join(dir, 'missing.vtt'), 'vtt'), { code: 'ENOENT' });
 });
 
+test('skips empty caption blocks after validating their timestamps', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'cousredetective-empty-cues-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, 'export.srt');
+  await writeFile(path, [
+    '1\n00:00:00,000 --> 00:00:01,000',
+    '2\n00:00:02,000 --> 00:00:03,000\nSpoken information.',
+    '3\n00:00:04,000 --> 00:00:05,000',
+  ].join('\n\n'));
+  const cues = await collect(path, 'srt', 5000);
+  assert.equal(cues.length, 1);
+  assert.equal(cues[0].originalCueId, '2');
+  assert.equal(cues[0].startMs, 2000);
+  await assert.rejects(collect(path, 'srt', 4999), /Cue 3: .*outside source duration/);
+  await writeFile(path, '1\n00:00:00,000 --> 00:00:01,000');
+  await assert.rejects(collect(path, 'srt', 1000), /No transcript cues/);
+});
+
 test('streams a synthetic 100-hour transcript in one-second cues', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'cousredetective-long-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

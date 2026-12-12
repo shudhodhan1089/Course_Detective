@@ -61,6 +61,8 @@ internal static class Program
         var contentDir = Directory.CreateDirectory(Path.Combine(probeDir, "site")).FullName;
         var html = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "player.html"))
             .Replace("VIDEO_ID", videoId)
+            .Replace("PROBE_START", "15")
+            .Replace("PROBE_END", "25")
             .Replace("PLAYER_ORIGIN", origin);
         File.WriteAllText(Path.Combine(contentDir, "player.html"), html);
 

@@ -13,15 +13,17 @@
 </head>
 <body>
   <h1>CousreDetective playback probe</h1>
-  <p>Seek target: 15 s. Pause target: 25 s.</p>
-  <div id="player"></div>
-  <p><button id="play" type="button" disabled>Play test segment</button></p>
+  <p>Seek target: PROBE_START s. Pause target: PROBE_END s.</p>
+  <p>
+    <button id="play" type="button" disabled>Play test segment</button>
+    <a id="fallback" target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=VIDEO_ID&amp;t=PROBE_STARTs">Open on YouTube</a>
+  </p>
   <p id="status" role="status">Loading YouTube IFrame API</p>
-  <p><a target="_blank" rel="noopener" href="https://www.youtube.com/watch?v=VIDEO_ID&amp;t=15s">Open on YouTube</a></p>
+  <div id="player"></div>
   <script>
     'use strict';
-    const start = 15;
-    const end = 25;
+    const start = PROBE_START;
+    const end = PROBE_END;
     const play = document.querySelector('#play');
     let player;
     let checking = false;

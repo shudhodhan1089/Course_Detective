@@ -20,8 +20,8 @@ function parseCue(lines, format, sourceId, sequence) {
   const startMs = milliseconds(timing[1], format);
   const endMs = milliseconds(timing[2], format);
   const text = lines.slice(timingIndex + 1).join('\n').trim();
-  if (!Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || endMs <= startMs || !text) {
-    throw new Error('Invalid cue range or empty cue text');
+  if (!Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || endMs <= startMs) {
+    throw new Error('Invalid cue range');
   }
   return {
     id: `${sourceId}:${sequence}`,
@@ -59,6 +59,7 @@ export async function* readTranscript(path, { format, sourceId, durationMs }) {
   const lines = createInterface({ input, crlfDelay: Infinity });
   let first = true;
   let count = 0;
+  let blockNumber = 0;
   let previousStart = 0;
   try {
     for await (const block of blocks(lines)) {
@@ -73,6 +74,7 @@ export async function* readTranscript(path, { format, sourceId, durationMs }) {
         }
       }
       if (format === 'vtt' && /^(?:NOTE(?:[ \t]|$)|(?:STYLE|REGION)$)/u.test(block[0])) continue;
+      blockNumber++;
       let cue;
       try {
         cue = parseCue(block, format, sourceId, count + 1);
@@ -80,9 +82,10 @@ export async function* readTranscript(path, { format, sourceId, durationMs }) {
           throw new Error('Cue is out of order or outside source duration');
         }
       } catch (error) {
-        throw new Error(`Cue ${count + 1}: ${error.message}`, { cause: error });
+        throw new Error(`Cue ${blockNumber}: ${error.message}`, { cause: error });
       }
       previousStart = cue.startMs;
+      if (!cue.text) continue;
       count++;
       yield cue;
     }

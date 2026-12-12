@@ -4,6 +4,7 @@
 credentials.json
 .tmp/
 .DS_Store
+.obsidian/
 node_modules/
 dist/
 target/

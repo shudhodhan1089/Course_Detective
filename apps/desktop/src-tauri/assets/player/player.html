@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="player-page" content="">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-hCc776Iw821Id4BTJY8be+7fU6NHJemd9QcRyjUvNhU=' https://www.youtube.com; style-src 'unsafe-inline'; frame-src https://www.youtube.com; base-uri 'none'; form-action 'none'; object-src 'none'">
+  <title>CousreDetective — Lesson video</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --canvas: #18241F;
+      --surface: #293B30;
+      --accent: #A5BE91;
+      --text: #E5EEE4;
+      --muted: #A3B2A6;
+    }
+    body {
+      margin: 0;
+      background: var(--canvas);
+      color: var(--text);
+      font-family: system-ui, sans-serif;
+    }
+    main { padding: 20px; }
+    h1 { margin: 0 0 12px; font-size: 1.25rem; }
+    .video { background: var(--surface); }
+    .video iframe {
+      display: block;
+      width: 100%;
+      height: min(55vh, 430px);
+      min-height: 200px;
+      border: 0;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      margin-top: 14px;
+    }
+    button {
+      border: 0;
+      border-radius: 6px;
+      background: var(--accent);
+      color: var(--canvas);
+      padding: 8px 12px;
+      font: inherit;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.65; cursor: default; }
+    button:focus-visible { outline: 2px solid var(--text); outline-offset: 4px; }
+    p { margin: 0; color: var(--muted); font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Lesson video</h1>
+    <div class="video"><div id="player"></div></div>
+    <div class="controls">
+      <button id="play" type="button" disabled>Play lesson</button>
+      <p id="status" role="status" aria-live="polite">Connecting to YouTube…</p>
+    </div>
+    <noscript><p>Open this lesson on YouTube from the course workspace.</p></noscript>
+  </main>
+  <script>
+    'use strict';
+    (() => {
+      const status = document.querySelector('#status');
+      const play = document.querySelector('#play');
+      const playerPage = document.querySelector('meta[name="player-page"]').content;
+      const page = new URL(playerPage || location.href);
+      const query = page.searchParams;
+      const videoId = query.get('v') || '';
+      const start = Number(query.get('start'));
+      const end = Number(query.get('end'));
+      const fallback = 'Open this lesson on YouTube from the course workspace.';
+      let player;
+      let timer;
+      let positioned = false;
+      let segmentFinished = false;
+      let failed = false;
+
+      function fail(message) {
+        clearTimeout(timer);
+        failed = true;
+        play.disabled = true;
+        status.textContent = message + ' ' + fallback;
+      }
+
+      if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)
+          || !query.has('start') || !query.has('end')
+          || !Number.isFinite(start) || !Number.isFinite(end)
+          || start < 0 || start >= end) {
+        fail('The lesson has an invalid video or timestamp.');
+        return;
+      }
+
+      function seekToStart() {
+        positioned = true;
+        segmentFinished = false;
+        play.textContent = 'Play lesson';
+        player.seekTo(start, true);
+      }
+
+      play.addEventListener('click', () => {
+        seekToStart();
+        player.playVideo();
+      });
+
+      window.onYouTubeIframeAPIReady = () => {
+        if (failed) return;
+        clearTimeout(timer);
+        timer = setTimeout(() => fail('YouTube did not load the embedded video.'), 25_000);
+        player = new YT.Player('player', {
+          videoId,
+          playerVars: { origin: page.origin, controls: 1, start: Math.floor(start) },
+          events: {
+            onReady(event) {
+              if (failed) return;
+              clearTimeout(timer);
+              event.target.getIframe().title = 'YouTube lesson video';
+              play.disabled = false;
+              status.textContent = 'Ready to play.';
+            },
+            onError(event) {
+              const messages = {
+                2: 'YouTube rejected the video settings.',
+                5: 'YouTube could not play this video in the desktop player.',
+                100: 'This YouTube video is unavailable.',
+                101: 'The creator has disabled embedded playback.',
+                150: 'The creator has disabled embedded playback.',
+                153: 'YouTube did not accept the desktop player identity.',
+              };
+              fail(messages[event.data] || 'YouTube returned a playback error.');
+            },
+            onAutoplayBlocked() {
+              if (!failed) status.textContent = 'Use the Play control inside the YouTube player.';
+            },
+            onStateChange({ data }) {
+              if (failed) return;
+              if (data === YT.PlayerState.PLAYING) {
+                if (!positioned || segmentFinished) seekToStart();
+                status.textContent = 'Playing lesson.';
+              }
+              if (data === YT.PlayerState.PAUSED) {
+                status.textContent = segmentFinished ? 'End of lesson.' : 'Paused.';
+              }
+              if (data === YT.PlayerState.ENDED) {
+                segmentFinished = true;
+                play.textContent = 'Replay lesson';
+                status.textContent = 'End of video.';
+              }
+            },
+          },
+        });
+      };
+
+      setInterval(() => {
+        if (failed || !positioned || segmentFinished
+            || player?.getPlayerState() !== YT.PlayerState.PLAYING
+            || player.getCurrentTime() < end) return;
+        segmentFinished = true;
+        play.textContent = 'Replay lesson';
+        player.pauseVideo();
+      }, 100);
+
+      const api = document.createElement('script');
+      api.src = 'https://www.youtube.com/iframe_api';
+      api.onerror = () => fail(navigator.onLine
+        ? 'YouTube could not be reached.'
+        : 'Video playback requires an internet connection.');
+      timer = setTimeout(() => fail('YouTube did not respond.'), 15_000);
+      document.head.append(api);
+    })();
+  </script>
+</body>
+</html>

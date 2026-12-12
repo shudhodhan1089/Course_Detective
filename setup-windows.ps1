@@ -28,13 +28,13 @@ function Find-Node {
     }
 }
 
-function Find-DotNet8 {
+function Find-DotNet10 {
     foreach ($command in Get-Command dotnet.exe -CommandType Application -All -ErrorAction SilentlyContinue) {
         $sdks = & $command.Source --list-sdks
-        if ($LASTEXITCODE -ne 0 -or -not ($sdks -match '^8\.')) { continue }
+        if ($LASTEXITCODE -ne 0 -or -not ($sdks -match '^10\.')) { continue }
 
         $runtimes = & $command.Source --list-runtimes
-        if ($LASTEXITCODE -eq 0 -and ($runtimes -match '^Microsoft\.WindowsDesktop\.App 8\.')) {
+        if ($LASTEXITCODE -eq 0 -and ($runtimes -match '^Microsoft\.WindowsDesktop\.App 10\.')) {
             return $command.Source
         }
     }
@@ -83,13 +83,13 @@ try {
         throw 'Node.js 24 or later was not detected. Reopen PowerShell after installation and rerun this script.'
     }
 
-    $dotnetPath = Find-DotNet8
+    $dotnetPath = Find-DotNet10
     if (-not $dotnetPath) {
-        Install-WinGetPackage 'Microsoft.DotNet.SDK.8'
-        $dotnetPath = Find-DotNet8
+        Install-WinGetPackage 'Microsoft.DotNet.SDK.10'
+        $dotnetPath = Find-DotNet10
     }
     if (-not $dotnetPath) {
-        throw 'The .NET 8 SDK and Windows Desktop Runtime were not detected. Reopen PowerShell after installation and rerun this script.'
+        throw 'The .NET 10 SDK and Windows Desktop Runtime were not detected. Reopen PowerShell after installation and rerun this script.'
     }
 
     $webViewVersion = Find-WebView2
