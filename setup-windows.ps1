@@ -12,21 +12,7 @@ if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
     throw 'Run this setup on Windows. The playback probe requires the native WebView2 Runtime.'
 }
 
-function Update-ProcessPath {
-    $pathEntries = $env:Path,
-        [Environment]::GetEnvironmentVariable('Path', 'Machine'),
-        [Environment]::GetEnvironmentVariable('Path', 'User')
-    $env:Path = (($pathEntries -split ';') | Where-Object { $_ } | Select-Object -Unique) -join ';'
-}
-
-function Find-Node {
-    foreach ($command in Get-Command node.exe -CommandType Application -All -ErrorAction SilentlyContinue) {
-        $version = & $command.Source --version
-        if ($LASTEXITCODE -eq 0 -and $version -match '^v(\d+)\.' -and [int]$Matches[1] -ge 24) {
-            return $command.Source
-        }
-    }
-}
+. (Join-Path $PSScriptRoot 'execution\windows\prerequisites.ps1')
 
 function Find-DotNet10 {
     foreach ($command in Get-Command dotnet.exe -CommandType Application -All -ErrorAction SilentlyContinue) {
@@ -38,37 +24,6 @@ function Find-DotNet10 {
             return $command.Source
         }
     }
-}
-
-function Find-WebView2 {
-    $client = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
-    $clientKeys = @(
-        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$client"
-        "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\$client"
-        "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$client"
-    )
-    foreach ($path in $clientKeys) {
-        $runtime = Get-ItemProperty -LiteralPath $path -Name pv -ErrorAction SilentlyContinue
-        $version = $runtime.pv -as [version]
-        if ($version -gt [version]'0.0.0.0') { return $version }
-    }
-}
-
-function Install-WinGetPackage {
-    param([string] $PackageId)
-
-    $winget = Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue
-    if (-not $winget) {
-        throw 'Install or update App Installer from Microsoft Store to get WinGet, then reopen PowerShell and rerun this script.'
-    }
-
-    Write-Host "Installing $PackageId with WinGet..."
-    & $winget.Source install --id $PackageId --exact --source winget --silent --disable-interactivity `
-        --accept-package-agreements --accept-source-agreements
-    if ($LASTEXITCODE -ne 0) {
-        throw "WinGet could not install $PackageId (exit code $LASTEXITCODE). Check the installer output above."
-    }
-    Update-ProcessPath
 }
 
 Push-Location -LiteralPath $PSScriptRoot

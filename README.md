@@ -23,7 +23,24 @@ npm run dev
 
 Create a local course with a YouTube video URL, creator attribution and one or more timestamped chapter ranges. You can attach an authorized SRT or WebVTT file from your computer. Course data, caption evidence and progress are stored locally in SQLite.
 
-## Windows setup and playback test
+## One-command Windows verification
+
+On a Windows x64 machine, open PowerShell in the latest project checkout and run the verifier.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\verify-windows.ps1
+```
+
+The first run can take several minutes. The verifier reuses installed tools and uses WinGet for missing Node.js, WebView2, Rust and Visual Studio C++ build tools. It loads the C++ and Rust environments for this run, restores locked dependencies, runs the Node and Rust tests and Rust lint checks, builds the Tauri desktop app, and launches it. The build type-checks the frontend. This local workflow needs no Supabase or Gemini credentials.
+
+- Add `-NoLaunch` for automated checks and a desktop build without launching the app or probe.
+- Add `-BuildInstaller` to build an unsigned NSIS installer and display its SHA-256.
+- Add `-IncludePlaybackProbe` to also build and run the Phase 0 WebView2 probe. Click **Play test segment** and close the probe after `SEGMENT_PASS`. With `-NoLaunch`, this option only builds the probe.
+- Each run writes a timestamped report under `.tmp/windows-verification/`. Close any earlier verification build before rerunning. If a Microsoft installer requests a restart, restart Windows and run the same command again.
+
+When the desktop app opens, create a course with a YouTube video and an authorized SRT or WebVTT file. Check caption reading, progress after restarting, the lesson's seek and pause behavior, the **Open YouTube** fallback and offline access to saved material. These are interactive checks. [Phase 0 fixture and playback instructions](directives/phase-0.md#playback)
+
+## Phase 0 Windows playback probe
 
 Publish the project to a private GitHub repository and clone it on Windows. If Git is unavailable on Windows, use **Code → Download ZIP** on GitHub and extract it. Open PowerShell in the project folder and run the setup script.
 
@@ -33,7 +50,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\setup-windows.ps
 
 The script uses WinGet to install missing Node.js, .NET 10 SDK and WebView2 Runtime tools. It then runs the transcript tests and builds and opens the player. Click **Play test segment** and wait for `SEGMENT_PASS` in the console. Add `-SkipPlayback` to run the transcript tests and compile the probe without opening the player.
 
-If Windows blocks the script from a downloaded ZIP, review the script, then run `Unblock-File -LiteralPath .\setup-windows.ps1` and try again. If WinGet is missing, install or update [Microsoft App Installer](https://learn.microsoft.com/en-us/windows/package-manager/winget/#install-winget) and reopen PowerShell.
+If Windows marks scripts from a downloaded ZIP as remote, review the trusted archive and use **Properties → Unblock** on the ZIP before extracting it. If WinGet is missing, install or update [Microsoft App Installer](https://learn.microsoft.com/en-us/windows/package-manager/winget/#install-winget) and reopen PowerShell.
 
 ## Transcript tests
 
