@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import {
-  Archive, ArchiveRestore, ArrowLeft, ArrowUpRight, Check, Circle, Clock3,
+  Archive, ArchiveRestore, ArrowLeft, ArrowUpRight, Check, Clock3,
   Pin, PinOff, Play, Trash2,
 } from "lucide-react"
-import { Button, CourseProgress, formatTime } from "../components/ui"
+import { Button, formatTime } from "../components/ui"
 import { openYouTube, playLesson } from "../player/playback"
 import { usePlaybackReachability } from "../player/reachability"
 import { cuePageSize, describeError, listLessonCues, useLibrary } from "../stores/library"
 import type { CourseDetail, Cue, Lesson } from "../stores/library"
 import { CloudGeneration } from "./cloud-generation"
+import { CourseOutline } from "./course-outline"
 
 export function Workspace({ id, online, onBack, onDeleted }: {
   id: string
@@ -23,9 +24,11 @@ export function Workspace({ id, online, onBack, onDeleted }: {
   const [retry, setRetry] = useState(0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
+  const [outlineRevision, setOutlineRevision] = useState(0)
   const operation = useRef(false)
   const confirm = useRef<HTMLDialogElement>(null)
   const playback = usePlaybackReachability(online)
+  const refreshOutline = useCallback(() => setOutlineRevision((revision) => revision + 1), [])
 
   useEffect(() => {
     let active = true
@@ -85,20 +88,8 @@ export function Workspace({ id, online, onBack, onDeleted }: {
             </div>
           </div>
           <div className="workspace-grid">
-            <section className="chapter-list panel" aria-label="Course chapters">
-              <h2>Chapters</h2>
-              <CourseProgress course={course} />
-              <ol>
-                {course.lessons.map((item) => (
-                  <li key={item.id}>
-                    <button type="button" className="chapter-link" aria-current={item.id === lesson?.id ? "step" : undefined} onClick={() => { setLessonId(item.id); setError("") }}>
-                      {item.completed ? <Check size={16} aria-label="Complete" /> : <Circle size={16} aria-hidden />}
-                      <span><strong>{item.title}</strong><small>{formatTime(item.startSeconds)} to {formatTime(item.endSeconds)}</small></span>
-                    </button>
-                  </li>
-                ))}
-              </ol>
-            </section>
+            <CourseOutline course={course} activeLessonId={lessonId} revision={outlineRevision}
+              onSelect={(id) => { setLessonId(id); setError("") }} />
             {lesson && (
               <section className="lesson-section">
                 <div className="lesson-header panel">
@@ -114,8 +105,9 @@ export function Workspace({ id, online, onBack, onDeleted }: {
                   {playback.available === false && <p role="status">Video playback requires a connection to YouTube. Your captions and progress are available here.</p>}
                 </div>
                 <Captions key={lesson.id} course={course} lesson={lesson} online={playback.available === true && !busy} onOpen={(start) => void runPlayback(() => openYouTube(course.videoId, start), "Could not open YouTube.")} />
-                <CloudGeneration courseId={course.id} lessonId={lesson.id} hasCaptions={course.hasCaptions} online={online}
+                <CloudGeneration courseId={course.id} lessonId={lesson.id} chapterCount={course.lessons.length} hasCaptions={course.hasCaptions} online={online}
                   canReplay={playback.available === true && !busy}
+                  onDraftSaved={refreshOutline}
                   onReplay={(startSeconds, endSeconds) => void runPlayback(async () => {
                     await playLesson(course.videoId, { startSeconds, endSeconds })
                   }, "Could not replay this caption.")}

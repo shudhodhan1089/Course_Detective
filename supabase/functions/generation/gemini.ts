@@ -7,6 +7,9 @@ const maxInputBytes = 48 * 1_024;
 const maxProviderResponseBytes = 96 * 1_024;
 const maxSegmentMs = 20 * 60_000;
 const maxCueCount = 1_000;
+const contextWindowMs = 30_000;
+const maxContextCuesPerSide = 3;
+const maxContextBytes = 3_072;
 const maxRetrySeconds = 24 * 60 * 60;
 const requestTimeoutMs = 20_000;
 const inputTokenOverhead = 1_024;
@@ -75,6 +78,11 @@ interface EvidenceCue {
   text: string;
 }
 
+interface ChapterContext {
+  before: EvidenceCue[];
+  after: EvidenceCue[];
+}
+
 export interface GenerationInput {
   consent: true;
   source: {
@@ -85,6 +93,7 @@ export interface GenerationInput {
     endMs: number;
   };
   cues: EvidenceCue[];
+  context?: ChapterContext;
 }
 
 export interface LessonOutput {
@@ -137,9 +146,55 @@ function millis(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+function normalizeCue(
+  raw: unknown,
+  minimumStartMs: number,
+  maximumEndMs: number,
+  seen: Set<string>,
+): EvidenceCue {
+  if (!hasFields(raw, ["id", "startMs", "endMs", "text"])) {
+    invalid("Each caption cue needs an ID, timestamps and text.");
+  }
+  const { id, startMs, endMs } = raw;
+  const text = cleanText(raw.text, 4_096);
+  if (
+    typeof id !== "string" || !/^[A-Za-z0-9._:-]{1,80}$/u.test(id) ||
+    seen.has(id) || !millis(startMs) || !millis(endMs) ||
+    startMs < minimumStartMs || endMs <= startMs || endMs > maximumEndMs ||
+    !text
+  ) {
+    invalid(
+      "Caption cues must be nonempty, unique, ordered and inside their allowed range.",
+    );
+  }
+  seen.add(id);
+  return { id, startMs, endMs, text };
+}
+
+function normalizeContextSide(
+  rawCues: unknown,
+  startMs: number,
+  endMs: number,
+  seen: Set<string>,
+): EvidenceCue[] {
+  if (!Array.isArray(rawCues) || rawCues.length > maxContextCuesPerSide) {
+    invalid("Chapter context supports at most three cues on each side.");
+  }
+  const cues: EvidenceCue[] = [];
+  let minimumStartMs = startMs;
+  for (const raw of rawCues) {
+    const cue = normalizeCue(raw, minimumStartMs, endMs, seen);
+    cues.push(cue);
+    minimumStartMs = cue.startMs;
+  }
+  return cues;
+}
+
 export function normalizeGenerationInput(value: unknown): GenerationInput {
   if (
-    !hasFields(value, ["consent", "source", "cues"]) || value.consent !== true
+    (!hasFields(value, ["consent", "source", "cues"]) &&
+      !hasFields(value, ["consent", "source", "cues", "context"])) ||
+    value.consent !== true
   ) {
     invalid("Generation requires consent and timestamped source evidence.");
   }
@@ -179,22 +234,7 @@ export function normalizeGenerationInput(value: unknown): GenerationInput {
   const seen = new Set<string>();
   let previousStartMs = startMs;
   for (const raw of value.cues) {
-    if (!hasFields(raw, ["id", "startMs", "endMs", "text"])) {
-      invalid("Each caption cue needs an ID, timestamps and text.");
-    }
-    const { id, startMs: cueStart, endMs: cueEnd } = raw;
-    const text = cleanText(raw.text, 4_096);
-    if (
-      typeof id !== "string" || !/^[A-Za-z0-9._:-]{1,80}$/u.test(id) ||
-      seen.has(id) || !millis(cueStart) || !millis(cueEnd) ||
-      cueStart < previousStartMs || cueEnd <= cueStart || cueEnd > endMs ||
-      !text
-    ) {
-      invalid(
-        "Caption cues must be nonempty, unique, ordered and inside the segment.",
-      );
-    }
-    const cue = { id, startMs: cueStart, endMs: cueEnd, text };
+    const cue = normalizeCue(raw, previousStartMs, endMs, seen);
     totalBytes += bytes(JSON.stringify(cue)) +
       Number(normalized.cues.length > 0);
     if (totalBytes > maxInputBytes) {
@@ -203,8 +243,37 @@ export function normalizeGenerationInput(value: unknown): GenerationInput {
       );
     }
     normalized.cues.push(cue);
-    seen.add(id);
-    previousStartMs = cueStart;
+    previousStartMs = cue.startMs;
+  }
+
+  if (Object.hasOwn(value, "context")) {
+    if (!hasFields(value.context, ["before", "after"])) {
+      invalid("Supply ordered chapter context before or after the chapter.");
+    }
+    const before = normalizeContextSide(
+      value.context.before,
+      Math.max(0, startMs - contextWindowMs),
+      startMs,
+      seen,
+    );
+    const after = normalizeContextSide(
+      value.context.after,
+      endMs,
+      Math.min(Number.MAX_SAFE_INTEGER, endMs + contextWindowMs),
+      seen,
+    );
+    if (before.length + after.length === 0) {
+      invalid("Omit chapter context when there are no context cues.");
+    }
+    normalized.context = { before, after };
+    if (bytes(JSON.stringify(normalized.context)) > maxContextBytes) {
+      invalid("Chapter context exceeds its 3 KiB limit.");
+    }
+    if (bytes(JSON.stringify(normalized)) > maxInputBytes) {
+      invalid(
+        "Captions and context exceed the 48 KiB limit for one generation step.",
+      );
+    }
   }
   return normalized;
 }
@@ -216,6 +285,8 @@ const modelInstruction = [
   "Use the supplied cue IDs to support every section. Do not invent IDs.",
   "Keep objectives and the summary grounded in the same evidence.",
 ].join(" ");
+const contextInstruction =
+  "Use surrounding context only for continuity. Ground all claims in the chapter's own cues and never cite the surrounding context.";
 
 const responseSchema = {
   type: "object",
@@ -256,9 +327,27 @@ const responseSchema = {
 function requestBody(input: GenerationInput): string {
   const { startMs, endMs } = input.source;
   const evidence = JSON.stringify({ startMs, endMs, cues: input.cues });
+  const parts = [{ text: evidence }];
+  let instruction = modelInstruction;
+  if (input.context) {
+    const withoutId = ({ startMs, endMs, text }: EvidenceCue) => ({
+      startMs,
+      endMs,
+      text,
+    });
+    parts.push({
+      text: JSON.stringify({
+        context: {
+          before: input.context.before.map(withoutId),
+          after: input.context.after.map(withoutId),
+        },
+      }),
+    });
+    instruction += ` ${contextInstruction}`;
+  }
   return JSON.stringify({
-    systemInstruction: { parts: [{ text: modelInstruction }] },
-    contents: [{ role: "user", parts: [{ text: evidence }] }],
+    systemInstruction: { parts: [{ text: instruction }] },
+    contents: [{ role: "user", parts }],
     generationConfig: {
       candidateCount: 1,
       maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS,

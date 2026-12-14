@@ -14,6 +14,10 @@ pub(super) const MAX_SEGMENT_MS: i64 = 20 * 60_000;
 pub(super) const MAX_CUE_COUNT: usize = 1_000;
 pub(super) const MAX_CUE_BYTES: usize = 4_096;
 pub(super) const MAX_EVIDENCE_BYTES: usize = 48 * 1_024;
+const MAX_CONTEXT_MS: i64 = 30_000;
+const MAX_CONTEXT_CUES_PER_SIDE: usize = 3;
+const MAX_CONTEXT_ROWS_PER_SIDE: usize = 32;
+const MAX_CONTEXT_BYTES: usize = 3_072;
 const MISSING_LESSON: &str = "That lesson is no longer in this course.";
 const INVALID_SNAPSHOT: &str = "The cloud returned an invalid generation checkpoint.";
 const INVALID_DRAFT: &str =
@@ -28,35 +32,40 @@ struct Scope<'a> {
 
 impl<'a> Scope<'a> {
     fn new(course: &'a str, lesson: &'a str, project: &str, user: &str) -> Result<Self> {
-        let invalid = "Cloud generation requires a valid Supabase project and user.";
-        let url = Url::parse(project).map_err(|_| invalid)?;
-        let reference = url
-            .host_str()
-            .and_then(|host| host.strip_suffix(".supabase.co"));
-        if url.scheme() != "https"
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.port().is_some()
-            || url.path() != "/"
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || !reference.is_some_and(|id| {
-                id.len() == 20
-                    && id
-                        .bytes()
-                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-            })
-        {
-            return Err(invalid.into());
-        }
-        let user = Uuid::parse_str(user).map_err(|_| invalid)?.to_string();
+        let (project, user) = generation_scope(project, user)?;
         Ok(Self {
             course,
             lesson,
-            project: url.origin().ascii_serialization(),
+            project,
             user,
         })
     }
+}
+
+pub(super) fn generation_scope(project: &str, user: &str) -> Result<(String, String)> {
+    let invalid = "Cloud generation requires a valid Supabase project and user.";
+    let url = Url::parse(project).map_err(|_| invalid)?;
+    let reference = url
+        .host_str()
+        .and_then(|host| host.strip_suffix(".supabase.co"));
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !reference.is_some_and(|id| {
+            id.len() == 20
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        })
+    {
+        return Err(invalid.into());
+    }
+    let user = Uuid::parse_str(user).map_err(|_| invalid)?.to_string();
+    Ok((url.origin().ascii_serialization(), user))
 }
 
 struct SavedCheckpoint {
@@ -80,7 +89,13 @@ impl Library {
     pub fn generation_input(&self, course_id: &str, lesson_id: &str) -> Result<Value> {
         let mut connection = self.connect()?;
         let transaction = connection.transaction()?;
-        build_input(&transaction, course_id, lesson_id)
+        build_input(&transaction, course_id, lesson_id, false)
+    }
+
+    pub fn contextual_generation_input(&self, course_id: &str, lesson_id: &str) -> Result<Value> {
+        let mut connection = self.connect()?;
+        let transaction = connection.transaction()?;
+        build_input(&transaction, course_id, lesson_id, true)
     }
 
     pub fn draft_citations(
@@ -122,18 +137,30 @@ impl Library {
         project: &str,
         user: &str,
     ) -> Result<GenerationCheckpoint> {
+        self.prepare_generation_checkpoint_with_context(course_id, lesson_id, project, user, false)
+    }
+
+    pub fn prepare_generation_checkpoint_with_context(
+        &self,
+        course_id: &str,
+        lesson_id: &str,
+        project: &str,
+        user: &str,
+        include_context: bool,
+    ) -> Result<GenerationCheckpoint> {
         let scope = Scope::new(course_id, lesson_id, project, user)?;
         let mut connection = self.connect()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        // Persist the key before any network operation. Explicit Start alone
-        // changes the key after a failure or cancellation.
+        // Persist the format with the key before any network operation. An
+        // ambiguous response must retry the same key with the same payload.
         transaction.execute(
             &format!(
                 "INSERT INTO generation_checkpoints
-                    (lesson_id, project, user_id, idempotency_key, updated_at)
-                 SELECT id, ?3, ?4, ?5, {NOW} FROM lessons WHERE id = ?1 AND course_id = ?2
+                    (lesson_id, project, user_id, idempotency_key, updated_at, include_context)
+                 SELECT id, ?3, ?4, ?5, {NOW}, ?6 FROM lessons WHERE id = ?1 AND course_id = ?2
                  ON CONFLICT (lesson_id, project, user_id) DO UPDATE SET
                     idempotency_key = excluded.idempotency_key, updated_at = excluded.updated_at,
+                    include_context = excluded.include_context,
                     job_id = NULL, status = 'queued', attempts = 0, retry_at = NULL, result = NULL
                  WHERE generation_checkpoints.status IN ('failed', 'cancelled')"
             ),
@@ -142,7 +169,8 @@ impl Library {
                 scope.course,
                 scope.project,
                 scope.user,
-                Uuid::new_v4().to_string()
+                Uuid::new_v4().to_string(),
+                include_context
             ],
         )?;
         let saved = saved_checkpoint(&transaction, &scope)?.ok_or(MISSING_LESSON)?;
@@ -220,7 +248,7 @@ impl Library {
         }
 
         let result = if snapshot.status == "ready" {
-            let input = build_input(&transaction, course_id, lesson_id)?;
+            let input = build_input(&transaction, course_id, lesson_id, false)?;
             verify_draft(&snapshot.result, &input)?;
             Some(snapshot.result.to_string())
         } else {
@@ -273,7 +301,8 @@ impl Library {
 fn saved_checkpoint(connection: &Connection, scope: &Scope<'_>) -> Result<Option<SavedCheckpoint>> {
     Ok(connection
         .query_row(
-            "SELECT c.idempotency_key, c.job_id, c.status, c.attempts, julianday(c.retry_at)
+            "SELECT c.idempotency_key, c.job_id, c.status, c.attempts, julianday(c.retry_at),
+                    c.include_context
              FROM generation_checkpoints c JOIN lessons l ON l.id = c.lesson_id
              WHERE l.id = ?1 AND l.course_id = ?2 AND c.project = ?3 AND c.user_id = ?4",
             params![scope.lesson, scope.course, scope.project, scope.user],
@@ -282,6 +311,7 @@ fn saved_checkpoint(connection: &Connection, scope: &Scope<'_>) -> Result<Option
                     checkpoint: GenerationCheckpoint {
                         idempotency_key: row.get(0)?,
                         job_id: row.get(1)?,
+                        include_context: row.get(5)?,
                     },
                     status: row.get(2)?,
                     attempts: row.get(3)?,
@@ -296,7 +326,12 @@ fn is_terminal(status: &str) -> bool {
     matches!(status, "ready" | "failed" | "cancelled")
 }
 
-fn build_input(connection: &Connection, course_id: &str, lesson_id: &str) -> Result<Value> {
+fn build_input(
+    connection: &Connection,
+    course_id: &str,
+    lesson_id: &str,
+    include_context: bool,
+) -> Result<Value> {
     let (source_id, video_url, title, creator, start_ms, end_ms): (
         String,
         String,
@@ -383,7 +418,148 @@ fn build_input(connection: &Connection, course_id: &str, lesson_id: &str) -> Res
         return Err("No imported caption cues overlap this lesson.".into());
     }
     input["cues"] = Value::Array(cues);
+    if include_context {
+        let context_budget = MAX_CONTEXT_BYTES
+            .min(MAX_EVIDENCE_BYTES.saturating_sub(total_bytes + ",\"context\":".len()));
+        if let Some(context) = chapter_context(
+            connection,
+            course_id,
+            lesson_id,
+            &source_id,
+            source_uuid,
+            context_budget,
+        )? {
+            input["context"] = context;
+        }
+    }
     Ok(input)
+}
+
+fn chapter_context(
+    connection: &Connection,
+    course_id: &str,
+    lesson_id: &str,
+    source_id: &str,
+    source_uuid: Uuid,
+    budget: usize,
+) -> Result<Option<Value>> {
+    let empty_context_size = json!({"before": [], "after": []}).to_string().len();
+    if budget <= empty_context_size {
+        return Ok(None);
+    }
+    let (start, end, previous_start, next_end): (i64, i64, Option<i64>, Option<i64>) = connection
+        .query_row(
+        "SELECT l.start_ms, l.end_ms, previous.start_ms, following.end_ms
+             FROM lessons l
+             LEFT JOIN lessons previous ON previous.course_id = l.course_id
+                AND previous.position = l.position - 1
+                AND previous.end_ms = l.start_ms
+             LEFT JOIN lessons following ON following.course_id = l.course_id
+                AND following.position = l.position + 1
+                AND following.start_ms = l.end_ms
+             WHERE l.course_id = ?1 AND l.id = ?2",
+        params![course_id, lesson_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
+    let cue_budget = budget - empty_context_size;
+    let before = if let Some(previous_start) = previous_start {
+        context_candidates(
+            connection,
+            source_id,
+            source_uuid,
+            previous_start.max(start - MAX_CONTEXT_MS)..start,
+            true,
+            cue_budget,
+        )?
+    } else {
+        Vec::new()
+    };
+    let after = if let Some(next_end) = next_end {
+        context_candidates(
+            connection,
+            source_id,
+            source_uuid,
+            end..next_end.min(end + MAX_CONTEXT_MS),
+            false,
+            cue_budget,
+        )?
+    } else {
+        Vec::new()
+    };
+
+    let mut before = before.into_iter();
+    let mut after = after.into_iter();
+    let mut retained_before = Vec::new();
+    let mut retained_after = Vec::new();
+    let mut remaining = cue_budget;
+    // Consider the captions closest to each boundary first. Alternating sides
+    // gives both neighbors a chance to supply context within the shared budget.
+    for _ in 0..MAX_CONTEXT_CUES_PER_SIDE {
+        for (candidate, retained) in [
+            (before.next(), &mut retained_before),
+            (after.next(), &mut retained_after),
+        ] {
+            if let Some((cue, bytes)) = candidate {
+                let cost = bytes + usize::from(!retained.is_empty());
+                if cost <= remaining {
+                    retained.push(cue);
+                    remaining -= cost;
+                }
+            }
+        }
+    }
+    if retained_before.is_empty() && retained_after.is_empty() {
+        return Ok(None);
+    }
+    retained_before.reverse();
+    Ok(Some(
+        json!({ "before": retained_before, "after": retained_after }),
+    ))
+}
+
+fn context_candidates(
+    connection: &Connection,
+    source_id: &str,
+    source_uuid: Uuid,
+    window: std::ops::Range<i64>,
+    before: bool,
+    cue_budget: usize,
+) -> Result<Vec<(Value, usize)>> {
+    let side = if before {
+        "AND end_ms <= ?3 ORDER BY start_ms DESC, position DESC"
+    } else {
+        "AND start_ms >= ?2 ORDER BY start_ms, position"
+    };
+    let mut statement = connection.prepare(&format!(
+        "SELECT position, start_ms, end_ms, text FROM evidence_cues
+         WHERE source_id = ?1 AND start_ms < ?3 AND end_ms > ?2 {side} LIMIT ?4"
+    ))?;
+    let mut rows = statement.query(params![
+        source_id,
+        window.start,
+        window.end,
+        MAX_CONTEXT_ROWS_PER_SIDE,
+    ])?;
+    let mut candidates = Vec::new();
+    while candidates.len() < MAX_CONTEXT_CUES_PER_SIDE {
+        let Some(row) = rows.next()? else { break };
+        let raw: String = row.get(3)?;
+        let Some(text) = evidence_text(&raw, MAX_CUE_BYTES) else {
+            continue;
+        };
+        let position: i64 = row.get(0)?;
+        let cue = json!({
+            "id": format!("{source_uuid}:{position}"),
+            "startMs": row.get::<_, i64>(1)?.max(window.start),
+            "endMs": row.get::<_, i64>(2)?.min(window.end),
+            "text": text,
+        });
+        let bytes = cue.to_string().len();
+        if bytes <= cue_budget {
+            candidates.push((cue, bytes));
+        }
+    }
+    Ok(candidates)
 }
 
 pub(super) fn evidence_text(value: &str, max_bytes: usize) -> Option<&str> {

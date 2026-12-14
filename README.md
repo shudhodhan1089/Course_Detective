@@ -25,6 +25,12 @@ Create a local course with a YouTube video URL, creator attribution and one or m
 
 When creating a course, choose **Enter times** for manual chapters or **Plan from captions** to create bounded chapters from an authorized SRT or WebVTT file. Planning runs on the device and saves the chapters with their source captions. The **Cloud lesson draft** panel lets you queue and generate a draft for each chapter after signing in and granting consent. Open the timestamp on a saved draft to read the cited caption, or replay the cited span while connected to YouTube. [Cloud workflow and verification](supabase/README.md)
 
+The **Course outline** groups adjacent saved drafts with matching topic titles. It keeps chapters in playback order and shows any intervals between them. Expand **Lesson summary** to see the saved summary and section headings offline. The outline updates as you save each draft.
+
+For a captioned course with multiple chapters, sign in under **Cloud lesson draft** and open **Generate course drafts**. Confirm permission to share its remaining captions, then start the run. The app saves one chapter at a time and pauses on quota limits or errors. Use **Pause after this chapter** to stop after the current request. Reopen the course, sign in to the same project and account, and choose **Resume course generation** to continue from the saved checkpoint.
+
+With the updated backend, new course draft jobs can use brief context from contiguous neighboring chapters. Draft citations still point to captions inside their own chapter. [Two-chapter live check](supabase/README.md#verify-course-generation-with-neighboring-context)
+
 ## One-command Windows verification
 
 On a Windows x64 machine, open PowerShell in the latest project checkout and run the verifier.

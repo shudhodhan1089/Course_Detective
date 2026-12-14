@@ -12,10 +12,15 @@ use uuid::Uuid;
 use crate::transcript::{self, Format, MAX_TIMESTAMP_MS};
 
 mod chapters;
+mod course_generation;
 mod generation;
+mod outline;
+
+pub use course_generation::CourseGenerationProgress;
+pub use outline::CourseOutline;
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 const MAX_LABEL_LENGTH: usize = 240;
 
 #[derive(Debug)]
@@ -140,6 +145,7 @@ pub struct Library {
 pub struct GenerationCheckpoint {
     pub idempotency_key: String,
     pub job_id: Option<String>,
+    pub include_context: bool,
 }
 
 impl Library {
@@ -166,6 +172,9 @@ impl Library {
         if version < 2 {
             transaction
                 .execute_batch(include_str!("../migrations/002_generation_checkpoints.sql"))?;
+        }
+        if version < 3 {
+            transaction.execute_batch(include_str!("../migrations/003_generation_context.sql"))?;
             transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         transaction.commit()?;
@@ -767,6 +776,195 @@ mod tests {
                 .unwrap(),
             Some(checkpoint)
         );
+    }
+
+    #[test]
+    fn migrates_version_two_and_preserves_each_checkpoints_request_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite3");
+        let existing = Library { path: path.clone() };
+        let connection = existing.connect().unwrap();
+        connection
+            .execute_batch(include_str!("../migrations/001_local_library.sql"))
+            .unwrap();
+        connection
+            .execute_batch(include_str!("../migrations/002_generation_checkpoints.sql"))
+            .unwrap();
+        connection.pragma_update(None, "user_version", 2).unwrap();
+        let detail = existing
+            .create_course(course(), Some(boundary_captions()))
+            .unwrap();
+        let id = &detail.summary.id;
+        let first = &detail.lessons[0].id;
+        let second = &detail.lessons[1].id;
+        let legacy_key = Uuid::new_v4().to_string();
+        connection
+            .execute(
+                "INSERT INTO generation_checkpoints
+                    (lesson_id, project, user_id, idempotency_key, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, '2026-01-01T00:00:00Z')",
+                params![first, PROJECT, USER, legacy_key],
+            )
+            .unwrap();
+        drop(connection);
+
+        let migrated = Library::initialize(path.clone()).unwrap();
+        let legacy = migrated
+            .prepare_generation_checkpoint_with_context(id, first, PROJECT, USER, true)
+            .unwrap();
+        assert_eq!(legacy.idempotency_key, legacy_key);
+        assert!(!legacy.include_context);
+        let contextual = migrated
+            .prepare_generation_checkpoint_with_context(id, second, PROJECT, USER, true)
+            .unwrap();
+        assert!(contextual.include_context);
+        drop(migrated);
+
+        let reopened = Library::initialize(path).unwrap();
+        assert_eq!(
+            reopened
+                .prepare_generation_checkpoint(id, second, PROJECT, USER)
+                .unwrap(),
+            contextual
+        );
+        let job = Uuid::new_v4().to_string();
+        reopened
+            .save_generation_checkpoint(
+                id,
+                second,
+                PROJECT,
+                USER,
+                &contextual.idempotency_key,
+                &snapshot(&job, "cancelled", 0, Value::Null),
+            )
+            .unwrap();
+        let replacement = reopened
+            .prepare_generation_checkpoint(id, second, PROJECT, USER)
+            .unwrap();
+        assert_ne!(replacement.idempotency_key, contextual.idempotency_key);
+        assert!(!replacement.include_context);
+    }
+
+    #[test]
+    fn chapter_context_reads_only_contiguous_neighbors_and_cannot_supply_citations() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::initialize(dir.path().join("library.sqlite3")).unwrap();
+        let mut input = course();
+        input.chapters = [(55.0, 100.0), (100.0, 150.0), (150.0, 175.0)]
+            .into_iter()
+            .map(|(start_seconds, end_seconds)| ChapterInput {
+                title: "Chapter".to_owned(),
+                start_seconds,
+                end_seconds,
+            })
+            .collect();
+        let track = "WEBVTT\n\n00:54.000 --> 00:58.000\nToo early\n\n01:09.000 --> 01:11.000\nClipped before\n\n01:15.000 --> 01:16.000\nEarlier\n\n01:30.000 --> 01:31.000\nRecent\n\n01:39.000 --> 01:41.000\nCrosses the start\n\n01:41.000 --> 01:50.000\nCore\n\n02:29.000 --> 02:31.000\nCrosses the end\n\n02:31.000 --> 02:32.000\nNearby\n\n02:40.000 --> 02:41.000\nLater\n\n02:54.000 --> 02:56.000\nClipped after\n\n02:56.000 --> 02:59.000\nOutside neighbor\n";
+        let detail = library.create_course(input, Some(captions(track))).unwrap();
+        let course_id = &detail.summary.id;
+        let lesson_id = &detail.lessons[1].id;
+        let plain = library.generation_input(course_id, lesson_id).unwrap();
+        let contextual = library
+            .contextual_generation_input(course_id, lesson_id)
+            .unwrap();
+        assert!(plain.get("context").is_none());
+        assert_eq!(plain["cues"], contextual["cues"]);
+        let texts = |side: &str| {
+            contextual["context"][side]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|cue| cue["text"].as_str().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(texts("before"), ["Clipped before", "Earlier", "Recent"]);
+        assert_eq!(texts("after"), ["Nearby", "Later", "Clipped after"]);
+        assert_eq!(contextual["context"]["before"][0]["startMs"], 70_000);
+        assert_eq!(contextual["context"]["after"][2]["endMs"], 175_000);
+
+        let checkpoint = library
+            .prepare_generation_checkpoint_with_context(course_id, lesson_id, PROJECT, USER, true)
+            .unwrap();
+        let job = Uuid::new_v4().to_string();
+        let context_id = contextual["context"]["before"][0]["id"].clone();
+        assert!(library
+            .save_generation_checkpoint(
+                course_id,
+                lesson_id,
+                PROJECT,
+                USER,
+                &checkpoint.idempotency_key,
+                &snapshot(&job, "ready", 1, draft(context_id)),
+            )
+            .is_err());
+        library
+            .save_generation_checkpoint(
+                course_id,
+                lesson_id,
+                PROJECT,
+                USER,
+                &checkpoint.idempotency_key,
+                &snapshot(&job, "ready", 1, draft(plain["cues"][0]["id"].clone())),
+            )
+            .unwrap();
+
+        // A chapter that starts after a gap is never shared as context.
+        library
+            .connect()
+            .unwrap()
+            .execute(
+                "UPDATE lessons SET start_ms = 151000 WHERE id = ?1",
+                [&detail.lessons[2].id],
+            )
+            .unwrap();
+        let with_gap = library
+            .contextual_generation_input(course_id, lesson_id)
+            .unwrap();
+        assert_eq!(with_gap["context"]["after"], json!([]));
+        assert_eq!(with_gap["cues"], plain["cues"]);
+    }
+
+    #[test]
+    fn chapter_context_respects_both_byte_caps_without_trimming_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::initialize(dir.path().join("library.sqlite3")).unwrap();
+        for dense in [false, true] {
+            let mut input = course();
+            input.chapters = [(0.0, 10.0), (10.0, 20.0), (20.0, 30.0)]
+                .into_iter()
+                .map(|(start_seconds, end_seconds)| ChapterInput {
+                    title: "Chapter".to_owned(),
+                    start_seconds,
+                    end_seconds,
+                })
+                .collect();
+            let mut track = format!(
+                "WEBVTT\n\n00:09.000 --> 00:10.000\n{}\n\n",
+                "b".repeat(1_800)
+            );
+            if dense {
+                let cue = format!("00:10.000 --> 00:11.000\n{}\n\n", "\"".repeat(4_000));
+                track.push_str(&cue.repeat(6));
+            } else {
+                track.push_str("00:10.000 --> 00:11.000\nCore\n\n");
+            }
+            track.push_str(&format!("00:20.000 --> 00:21.000\n{}\n", "a".repeat(1_800)));
+            let detail = library
+                .create_course(input, Some(captions(&track)))
+                .unwrap();
+            let id = &detail.summary.id;
+            let lesson = &detail.lessons[1].id;
+            let plain = library.generation_input(id, lesson).unwrap();
+            let contextual = library.contextual_generation_input(id, lesson).unwrap();
+            assert_eq!(plain["cues"], contextual["cues"]);
+            assert!(contextual.to_string().len() <= generation::MAX_EVIDENCE_BYTES);
+            if dense {
+                assert_eq!(contextual, plain);
+            } else {
+                assert!(contextual["context"].to_string().len() <= 3_072);
+                assert_eq!(contextual["context"]["before"].as_array().unwrap().len(), 1);
+                assert_eq!(contextual["context"]["after"], json!([]));
+            }
+        }
     }
 
     #[test]

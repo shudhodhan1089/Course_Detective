@@ -24,12 +24,25 @@ Send requests under `/functions/v1/generation/jobs` with the signed-in user's be
 
 | Request | Behavior |
 | --- | --- |
+| `GET /functions/v1/generation/capabilities` | Report whether the deployed function accepts chapter context. Requires an authenticated user and uses no Gemini quota. |
 | `POST /jobs` | Save `{ idempotencyKey, input }`. The input includes explicit consent, one source segment and its ordered caption cues. Use a UUID to retry the same creation request. |
 | `GET /jobs/:id` | Return the current status, retry time, attempts and validated result for the owner. |
 | `POST /jobs/:id/step` | Reserve quota and a short lease, run one provider request, then store the validated result or a retry checkpoint. A provider or local quota pause returns HTTP 429 and a retry time when available. |
 | `POST /jobs/:id/cancel` | Cancel an active job and prevent an in-flight response from publishing. |
 
 The successful status is `ready`. The caller can reopen the same job after a restart. Generated sections must cite cue IDs from the submitted segment. Private notes are outside this request contract.
+
+### Verify course generation with neighboring context
+
+Deploy the updated `generation` Edge Function to the existing linked Supabase Free test project. The desktop discovers support on its signed-in session. New course-run jobs can include up to three cues from the 30 seconds on either side of a chapter when the neighboring chapter touches it. The context has a 3 KiB budget inside the existing 48 KiB input limit and is included in the provider quota estimate. It supplies continuity, and citation validation uses the chapter's own cues. Older hosted functions continue to accept the legacy input. Existing checkpoints keep the format chosen when they were created.
+
+```zsh
+npx supabase functions deploy generation --use-api
+```
+
+The deploy updates the function only. [Supabase CLI reference](https://supabase.com/docs/reference/cli/introduction#supabase-functions-deploy)
+
+Use a new two-chapter test course after deploying so it creates fresh checkpoints. The authorized Sintel captions used for the earlier test contain cues in both **2:09–2:14** and **2:14–2:23**. Import that caption track, enter the two contiguous chapter ranges, then sign in and choose **Cloud lesson draft → Generate course drafts**. Confirm the course consent, run until **2 of 2 chapter drafts ready**, and open each draft's citation to verify its timestamp remains within that chapter. Reopen the course to confirm the outline still shows both saved chapters.
 
 ## Enable live generation
 

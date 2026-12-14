@@ -86,3 +86,25 @@ A read-only check of the existing Mac library found the live draft and three mat
 The **Plan from captions** import mode creates time- and evidence-bounded chapters in the same SQLite transaction as their captions. When a caption crosses a cut, both adjacent chapters preserve its cue ID and clip it to their bounds. Each chapter uses the current consent gate and durable generation checkpoint. A fixture reopened the first paused job and then its validated draft. Deliberate outline-context overlap, a hierarchical outline and automatic sequencing remain open.
 
 All 21 Rust and 23 Node tests passed. Deno checks, Clippy, the disposable PostgreSQL suite, the create-mode and citation browser fixtures, and the arm64 macOS debug bundle passed. The local sandbox initially blocked Chrome and loopback or shared-memory fixtures. Those checks passed in isolated local test processes under tool approval. The Windows verifier simulation and all six ICO sizes passed. The native Windows build and install remain open. This session used no live Gemini requests.
+
+## 2026-12-14 · Operator verification and course outline
+
+The operator reopened the saved draft offline on macOS and confirmed **Draft ready** after reconnecting. The supplied Windows log records an AMD64 build with WebView2, 23 passing Node tests, 21 passing Rust tests, a successful unsigned NSIS installer build and the verifier's final PASS. The operator confirmed the mountain icon on Windows. These checks were for the build before the outline change.
+
+The course workspace now builds a local hierarchy from the latest ready draft in each chapter. It groups adjacent equivalent topic titles, preserves chapter order, and exposes saved summaries, section headings, pending chapters and uncovered intervals. A saved draft refreshes the outline. The native query reads lesson metadata and draft summaries without loading caption text or making a provider call.
+
+All 22 Rust and 23 Node tests, Rust formatting and Clippy, the frontend type check and arm64 macOS bundle passed. Browser fixtures verified offline outline navigation, refresh after a draft is saved, saved citations and caption-based chapter creation. The native query also returned the operator's existing Mac draft in a read-only check. The updated outline has yet to be verified in a native Windows build. Deliberate summarization-context overlap and resumable sequencing across chapters remain open. No Gemini requests were made for the outline work.
+
+## 2026-12-14 · Resumable course generation
+
+Added a foreground course run that sequences one chapter at a time through the existing generation endpoint. It counts saved drafts for the signed-in project and account, resumes an active in-course job before creating another, and reuses persisted chapter job IDs and idempotency keys. The native step rejects a changed session and waits for the saved retry time before making a request. Pause, losing the connection, or leaving the foreground stops scheduling new chapters. The current request can still save its checkpoint.
+
+All 25 Rust and 23 Node tests, Rust formatting and Clippy, the disposable PostgreSQL checks, the production frontend build and the arm64 macOS bundle passed. A loopback fixture verified a persisted 429 checkpoint after reopen. The browser fixture verified explicit consent, restart with the same paused chapter, manual and visibility pauses, and automatic continuation to completion. The outline and offline citation regressions passed. No new migration, hosted deploy or live Gemini request was needed. Live multi-chapter verification and an updated native Windows build remain open.
+
+## 2026-12-14 · Bounded neighboring caption context
+
+New course-run jobs can include up to three cues and 30 seconds from each contiguous neighboring chapter, with a 3 KiB context ceiling inside the existing 48 KiB input budget. The Gemini prompt marks surrounding cues as context for continuity and omits their identifiers. Edge and native draft validation continue to use only the target chapter's cue IDs.
+
+SQLite v3 records the format at checkpoint creation. Legacy queued keys keep their original body shape. New contextual keys require course-wide consent even when recovering a creation that may already have reached the server. The client negotiates the capability once per signed-in session and uses the legacy format with an older server. This change uses the existing Supabase schema and quota reservation.
+
+All 28 Rust and 27 Node tests, Deno checks, Clippy, the disposable PostgreSQL suite, browser regressions and the macOS bundle passed. The Windows verifier simulation passed on macOS. The hosted Edge Function update, two-chapter live test and latest native Windows build are pending. Verification used zero live Gemini requests. [Live test steps](../supabase/README.md#verify-course-generation-with-neighboring-context)

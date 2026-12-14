@@ -5,7 +5,8 @@ use tauri_plugin_fs::FsExt;
 
 use crate::{
     library::{
-        CaptionFile, CourseDetail, CourseInput, CourseSummary, LessonCue, Library, LibraryError,
+        CaptionFile, CourseDetail, CourseInput, CourseOutline, CourseSummary, LessonCue, Library,
+        LibraryError,
     },
     transcript::Format,
 };
@@ -38,6 +39,15 @@ pub async fn create_course(
 pub async fn get_course(library: State<'_, Library>, id: String) -> Result<CourseDetail, String> {
     let library = library.inner().clone();
     on_database(move || library.get_course(&id)).await
+}
+
+#[tauri::command]
+pub async fn get_course_outline(
+    library: State<'_, Library>,
+    course_id: String,
+) -> Result<CourseOutline, String> {
+    let library = library.inner().clone();
+    on_database(move || library.course_outline(&course_id)).await
 }
 
 #[tauri::command]

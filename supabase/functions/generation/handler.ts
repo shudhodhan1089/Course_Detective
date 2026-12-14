@@ -48,6 +48,7 @@ export interface GenerationDependencies {
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const routePattern =
   /^\/(?:functions\/v1\/)?generation\/jobs(?:\/([0-9a-fA-F-]+)(?:\/(step|cancel))?)?$/;
+const capabilitiesRoute = /^\/(?:functions\/v1\/)?generation\/capabilities$/;
 const maxBodyBytes = 64 * 1024;
 const statuses = {
   AUTH_REQUIRED: 401,
@@ -180,12 +181,16 @@ async function step(
 export function generationHandler(deps: GenerationDependencies) {
   return async (request: Request): Promise<Response> => {
     try {
-      const route = routePattern.exec(new URL(request.url).pathname);
-      if (!route || (route[1] && !uuid.test(route[1]))) {
+      const path = new URL(request.url).pathname;
+      const capabilities = capabilitiesRoute.test(path);
+      const route = routePattern.exec(path);
+      if ((!capabilities && !route) || (route?.[1] && !uuid.test(route[1]))) {
         throw new RouteError("NOT_FOUND");
       }
-      const [, jobId, action] = route;
-      const requiredMethod = jobId && !action ? "GET" : "POST";
+      const [, jobId, action] = route ?? [];
+      const requiredMethod = capabilities || (jobId && !action)
+        ? "GET"
+        : "POST";
       if (request.method !== requiredMethod) {
         return json({ error: { code: "METHOD_NOT_ALLOWED" } }, 405, {
           allow: requiredMethod,
@@ -201,6 +206,7 @@ export function generationHandler(deps: GenerationDependencies) {
         : null;
       if (!user || !uuid.test(user)) throw new RouteError("AUTH_REQUIRED");
 
+      if (capabilities) return json({ chapterContextV1: true });
       if (!jobId) {
         const { idempotencyKey, input } = await readObject(request);
         if (typeof idempotencyKey !== "string" || !uuid.test(idempotencyKey)) {

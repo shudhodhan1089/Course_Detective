@@ -1,5 +1,8 @@
 use std::{
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
     time::{Duration, Instant},
 };
 
@@ -14,9 +17,10 @@ use tauri::State;
 use url::Url;
 use uuid::Uuid;
 
-use crate::library::{Library, LibraryError};
+use crate::library::{CourseGenerationProgress, Library, LibraryError};
 
 const JOBS_PATH: &str = "/functions/v1/generation/jobs";
+const CAPABILITIES_PATH: &str = "/functions/v1/generation/capabilities";
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const MAX_RESPONSE_BYTES: usize = 288 * 1024;
 const MAX_AUTH_RESPONSE_BYTES: usize = 32 * 1024;
@@ -27,12 +31,14 @@ const LOCAL_ERROR: &str = "The local library could not complete the operation.";
 pub struct CloudState {
     client: Client,
     session: Mutex<SessionState>,
+    course_step_running: AtomicBool,
 }
 
 #[derive(Default)]
 struct SessionState {
     revision: u64,
     active: Option<Arc<Session>>,
+    chapter_context_v1: Option<bool>,
 }
 
 struct Session {
@@ -85,6 +91,18 @@ pub enum GenerationAction {
     Cancel,
 }
 
+struct GenerationOptions {
+    consent: bool,
+    // Only the course-run command accepts consent for neighboring chapters.
+    course_session_revision: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GenerationCapabilities {
+    chapter_context_v1: bool,
+}
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum JobStatus {
@@ -124,11 +142,29 @@ pub struct GenerationReply {
     error: Option<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CourseGenerationView {
+    session_revision: u64,
+    progress: CourseGenerationProgress,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+struct CourseStepGuard<'a>(&'a AtomicBool);
+
+impl Drop for CourseStepGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 impl CloudState {
     pub fn new() -> Result<Self, reqwest::Error> {
         Ok(Self {
             client: transport_builder().https_only(true).build()?,
             session: Mutex::new(SessionState::default()),
+            course_step_running: AtomicBool::new(false),
         })
     }
 
@@ -155,6 +191,60 @@ impl CloudState {
         }
         Ok(())
     }
+
+    async fn chapter_context_supported(
+        &self,
+        revision: u64,
+        session: &Session,
+    ) -> Result<bool, String> {
+        self.confirm_session(revision)?;
+        {
+            let state = self.lock_session()?;
+            if state.revision != revision {
+                return Err(SIGN_IN_AGAIN.to_owned());
+            }
+            if let Some(supported) = state.chapter_context_v1 {
+                return Ok(supported);
+            }
+        }
+        let response = send_json(
+            self.client
+                .get(endpoint(&session.project, CAPABILITIES_PATH))
+                .header("apikey", session.publishable_key.clone())
+                .header(AUTHORIZATION, session.authorization.clone()),
+            None,
+        )
+        .await?;
+        let supported = match response.status() {
+            StatusCode::NOT_FOUND => false,
+            StatusCode::UNAUTHORIZED => {
+                let mut state = self.lock_session()?;
+                if state.revision == revision {
+                    state.clear();
+                }
+                return Err(SIGN_IN_AGAIN.to_owned());
+            }
+            StatusCode::OK => {
+                let body = read_bounded(response, 1024).await?;
+                serde_json::from_slice::<GenerationCapabilities>(&body)
+                    .map_err(|_| INVALID_RESPONSE.to_owned())?
+                    .chapter_context_v1
+            }
+            _ => {
+                return Err(
+                    "Could not check whether the cloud project supports chapter context."
+                        .to_owned(),
+                )
+            }
+        };
+        self.confirm_session(revision)?;
+        let mut state = self.lock_session()?;
+        if state.revision != revision {
+            return Err(SIGN_IN_AGAIN.to_owned());
+        }
+        state.chapter_context_v1 = Some(supported);
+        Ok(supported)
+    }
 }
 
 fn transport_builder() -> ClientBuilder {
@@ -169,6 +259,7 @@ impl SessionState {
     fn clear(&mut self) -> u64 {
         self.revision = self.revision.wrapping_add(1);
         self.active = None;
+        self.chapter_context_v1 = None;
         self.revision
     }
 }
@@ -259,7 +350,10 @@ pub async fn cloud_generation(
         course_id,
         lesson_id,
         action,
-        consent.unwrap_or(false),
+        GenerationOptions {
+            consent: consent.unwrap_or(false),
+            course_session_revision: None,
+        },
     )
     .await
 }
@@ -285,48 +379,199 @@ pub async fn local_draft_citations(
     on_database(move || library.draft_citations(&course_id, &lesson_id, &evidence_ids)).await
 }
 
+#[tauri::command]
+pub async fn course_generation_status(
+    cloud: State<'_, CloudState>,
+    library: State<'_, Library>,
+    course_id: String,
+) -> Result<CourseGenerationView, String> {
+    let (revision, session) = cloud.current()?;
+    let session = session.ok_or_else(|| SIGN_IN_AGAIN.to_owned())?;
+    let progress = course_progress(library.inner(), &course_id, &session).await?;
+    cloud.confirm_session(revision)?;
+    Ok(CourseGenerationView {
+        session_revision: revision,
+        progress,
+        error: None,
+    })
+}
+
+#[tauri::command]
+pub async fn course_generation_step(
+    cloud: State<'_, CloudState>,
+    library: State<'_, Library>,
+    course_id: String,
+    session_revision: u64,
+    consent: bool,
+) -> Result<CourseGenerationView, String> {
+    if !consent {
+        return Err(
+            "Confirm consent before sharing the course captions for generation.".to_owned(),
+        );
+    }
+    run_course_step(&cloud, library.inner(), course_id, session_revision).await
+}
+
+async fn course_progress(
+    library: &Library,
+    course_id: &str,
+    session: &Session,
+) -> Result<CourseGenerationProgress, String> {
+    let library = library.clone();
+    let course_id = course_id.to_owned();
+    let project = session.project_origin.clone();
+    let user = session.user_id.clone();
+    on_database(move || library.course_generation_progress(&course_id, &project, &user)).await
+}
+
+async fn run_course_step(
+    cloud: &CloudState,
+    library: &Library,
+    course_id: String,
+    session_revision: u64,
+) -> Result<CourseGenerationView, String> {
+    cloud
+        .course_step_running
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .map_err(|_| "A course generation step is already running.".to_owned())?;
+    let _guard = CourseStepGuard(&cloud.course_step_running);
+    let (revision, session) = cloud.current()?;
+    let session = session
+        .filter(|_| revision == session_revision)
+        .ok_or_else(|| SIGN_IN_AGAIN.to_owned())?;
+    let progress = course_progress(library, &course_id, &session).await?;
+    cloud.confirm_session(revision)?;
+    let mut view = CourseGenerationView {
+        session_revision: revision,
+        progress,
+        error: None,
+    };
+    let Some(next) = view.progress.next.as_ref().filter(|next| !next.waiting) else {
+        return Ok(view);
+    };
+    let lesson_id = next.lesson_id.clone();
+    let step = |action| {
+        generation(
+            cloud,
+            library.clone(),
+            course_id.clone(),
+            lesson_id.clone(),
+            action,
+            GenerationOptions {
+                consent: true,
+                course_session_revision: Some(revision),
+            },
+        )
+    };
+    let needs_create =
+        !next.has_job || matches!(next.status.as_deref(), Some("failed" | "cancelled"));
+    let reply = if needs_create {
+        let created = step(GenerationAction::Create).await?;
+        if created.error.is_none()
+            && created
+                .job
+                .as_ref()
+                .is_some_and(|job| job.status == JobStatus::Queued && job.retry_at.is_none())
+        {
+            step(GenerationAction::Step).await?
+        } else {
+            created
+        }
+    } else {
+        step(GenerationAction::Step).await?
+    };
+    view.error = reply.error;
+    view.progress = course_progress(library, &course_id, &session).await?;
+    cloud.confirm_session(revision)?;
+    Ok(view)
+}
+
 async fn generation(
     cloud: &CloudState,
     library: Library,
     course_id: String,
     lesson_id: String,
     action: GenerationAction,
-    consent: bool,
+    options: GenerationOptions,
 ) -> Result<GenerationReply, String> {
-    if matches!(action, GenerationAction::Create) && !consent {
+    if matches!(action, GenerationAction::Create) && !options.consent {
         return Err("Confirm consent before sending lesson captions to cloud AI.".to_owned());
     }
     let (revision, session) = cloud.current()?;
-    let Some(session) = session else {
+    let Some(session) = session.filter(|_| {
+        options
+            .course_session_revision
+            .is_none_or(|expected| expected == revision)
+    }) else {
         return Err(SIGN_IN_AGAIN.to_owned());
     };
 
+    let is_create = matches!(action, GenerationAction::Create);
+    let course_consent = options.course_session_revision.is_some();
+    let mut source = if is_create {
+        let database = library.clone();
+        let local_course = course_id.clone();
+        let local_lesson = lesson_id.clone();
+        Some(
+            on_database(move || {
+                if course_consent {
+                    database.contextual_generation_input(&local_course, &local_lesson)
+                } else {
+                    database.generation_input(&local_course, &local_lesson)
+                }
+            })
+            .await?,
+        )
+    } else {
+        None
+    };
+    let include_context = source
+        .as_ref()
+        .is_some_and(|input| input.get("context").is_some())
+        && cloud.chapter_context_supported(revision, &session).await?;
     let database = library.clone();
     let local_course = course_id.clone();
     let local_lesson = lesson_id.clone();
     let local_session = Arc::clone(&session);
-    let (checkpoint, source) = on_database(move || {
+    let checkpoint = on_database(move || {
         let project = &local_session.project_origin;
         let user = &local_session.user_id;
-        if matches!(action, GenerationAction::Create) {
-            let source = database.generation_input(&local_course, &local_lesson)?;
-            let checkpoint = database.prepare_generation_checkpoint(
-                &local_course,
-                &local_lesson,
-                project,
-                user,
-            )?;
-            return Ok((Some(checkpoint), Some(source)));
+        if is_create {
+            let checkpoint = if include_context {
+                database.prepare_generation_checkpoint_with_context(
+                    &local_course,
+                    &local_lesson,
+                    project,
+                    user,
+                    true,
+                )
+            } else {
+                database.prepare_generation_checkpoint(&local_course, &local_lesson, project, user)
+            }?;
+            return Ok(Some(checkpoint));
         }
-        let checkpoint =
-            database.load_generation_checkpoint(&local_course, &local_lesson, project, user)?;
-        Ok((checkpoint, None))
+        database.load_generation_checkpoint(&local_course, &local_lesson, project, user)
     })
     .await?;
 
     let Some(checkpoint) = checkpoint else {
         return missing_checkpoint(action);
     };
+    if let Some(input) = source.as_mut().and_then(Value::as_object_mut) {
+        if !checkpoint.include_context {
+            input.remove("context");
+        } else if checkpoint.job_id.is_none() && !course_consent {
+            return Err(
+                "Use Generate course drafts to resume this chapter with its saved context."
+                    .to_owned(),
+            );
+        } else if checkpoint.job_id.is_none() && !include_context {
+            return Err(
+                "This saved chapter requires the cloud project's chapter context support."
+                    .to_owned(),
+            );
+        }
+    }
     let (method, path, body) = match (checkpoint.job_id.as_deref(), action, source) {
         (Some(job_id), action, _) => {
             let id = canonical_uuid(job_id).ok_or_else(|| LOCAL_ERROR.to_owned())?;
@@ -611,7 +856,7 @@ async fn on_database<T: Send + 'static>(
 mod tests {
     use super::*;
     use std::{
-        io::{BufRead, BufReader, Write},
+        io::{BufRead, BufReader, Read, Seek, Write},
         net::TcpListener,
         thread,
     };
@@ -719,6 +964,201 @@ mod tests {
             );
             server.join().unwrap();
         });
+    }
+
+    #[test]
+    fn course_step_creates_one_job_then_preserves_its_quota_pause_on_reopen() {
+        tauri::async_runtime::block_on(async {
+            assert_course_pause(true, false).await;
+            assert_course_pause(false, false).await;
+            assert_course_pause(true, true).await;
+        });
+    }
+
+    async fn assert_course_pause(supports_context: bool, pending_legacy: bool) {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("library.sqlite3");
+        let library = Library::initialize(path.clone()).unwrap();
+        let mut captions = tempfile::tempfile().unwrap();
+        write!(
+            captions,
+            "WEBVTT\n\n00:00.000 --> 00:10.000\nOne\n\n00:10.000 --> 00:20.000\nTwo\n"
+        )
+        .unwrap();
+        captions.rewind().unwrap();
+        let course = library
+            .create_course(
+                serde_json::from_value(json!({
+                    "title": "Course", "creator": "Creator",
+                    "youtubeUrl": "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+                    "chapters": [
+                        { "title": "One", "startSeconds": 0, "endSeconds": 10 },
+                        { "title": "Two", "startSeconds": 10, "endSeconds": 20 }
+                    ]
+                }))
+                .unwrap(),
+                Some(crate::library::CaptionFile {
+                    file: captions,
+                    format: crate::transcript::Format::Vtt,
+                }),
+            )
+            .unwrap();
+        let course_id = course.summary.id;
+        let mut legacy_key = None;
+        if pending_legacy {
+            legacy_key = Some(
+                library
+                    .prepare_generation_checkpoint(
+                        &course_id,
+                        &course.lessons[0].id,
+                        PROJECT,
+                        JOB_ID,
+                    )
+                    .unwrap()
+                    .idempotency_key,
+            );
+        }
+        let job = |status, attempts, retry_at| {
+            json!({
+                "id": JOB_ID, "status": status, "attempts": attempts, "retryAt": retry_at, "result": null,
+            })
+        };
+        let responses = [
+            if supports_context {
+                ("200 OK", json!({ "chapterContextV1": true }))
+            } else {
+                ("404 Not Found", json!({ "error": { "code": "NOT_FOUND" } }))
+            },
+            ("200 OK", json!({ "job": job("queued", 0, None) })),
+            (
+                "429 Too Many Requests",
+                json!({
+                    "job": job("paused_quota", 1, Some("9999-01-01T00:00:00.000Z")),
+                    "error": { "code": "QUOTA_EXHAUSTED" },
+                }),
+            ),
+        ];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut cloud = CloudState::new().unwrap();
+        cloud.client = transport_builder().build().unwrap();
+        cloud.lock_session().unwrap().active = Some(Arc::new(Session {
+            project: Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap(),
+            project_origin: PROJECT.to_owned(),
+            user_id: JOB_ID.to_owned(),
+            email: "learner@example.test".to_owned(),
+            publishable_key: publishable_key("sb_publishable_test").unwrap(),
+            authorization: HeaderValue::from_static("Bearer auth.test.token"),
+            expires_at: Instant::now() + Duration::from_secs(30),
+        }));
+        let server = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for (status, body) in responses {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let mut content_length = 0;
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap() == 0 || header == "\r\n" {
+                        break;
+                    }
+                    if let Some(value) = header.to_ascii_lowercase().strip_prefix("content-length:")
+                    {
+                        content_length = value.trim().parse().unwrap();
+                    }
+                }
+                let mut payload = vec![0; content_length];
+                reader.read_exact(&mut payload).unwrap();
+                requests.push((request, payload));
+                let json = body.to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                )
+                .unwrap();
+            }
+            requests
+        });
+        let outcome = run_course_step(&cloud, &library, course_id.clone(), 0)
+            .await
+            .unwrap();
+        assert!(outcome.error.is_some());
+        assert_eq!(outcome.progress.ready, 0);
+        assert!(outcome.progress.next.as_ref().unwrap().waiting);
+        let requests = server.join().unwrap();
+        assert!(requests[0]
+            .0
+            .starts_with(&format!("GET {CAPABILITIES_PATH} ")));
+        assert!(requests[0].1.is_empty());
+        assert!(requests[1].0.starts_with(&format!("POST {JOBS_PATH} ")));
+        let create: Value = serde_json::from_slice(&requests[1].1).unwrap();
+        assert_eq!(create["input"]["source"]["endMs"], 10_000);
+        if supports_context && !pending_legacy {
+            assert_eq!(create["input"]["cues"][0]["text"], "One");
+            assert_eq!(create["input"]["context"]["after"][0]["text"], "Two");
+        } else {
+            assert!(create["input"].get("context").is_none());
+        }
+        if let Some(key) = legacy_key {
+            assert_eq!(create["idempotencyKey"], key);
+        }
+        assert!(requests[2]
+            .0
+            .starts_with(&format!("POST {JOBS_PATH}/{JOB_ID}/step ")));
+        drop(library);
+
+        let reopened = Library::initialize(path).unwrap();
+        let checkpoint = reopened
+            .load_generation_checkpoint(&course_id, &course.lessons[0].id, PROJECT, JOB_ID)
+            .unwrap()
+            .unwrap();
+        assert_eq!(create["idempotencyKey"], checkpoint.idempotency_key);
+        assert_eq!(checkpoint.job_id.as_deref(), Some(JOB_ID));
+        assert_eq!(
+            checkpoint.include_context,
+            supports_context && !pending_legacy
+        );
+        let still_paused = run_course_step(&cloud, &reopened, course_id.clone(), 0)
+            .await
+            .unwrap();
+        assert!(still_paused.error.is_none());
+        assert_eq!(still_paused.progress, outcome.progress);
+        if supports_context && !pending_legacy {
+            let second = &course.lessons[1].id;
+            reopened
+                .prepare_generation_checkpoint_with_context(
+                    &course_id, second, PROJECT, JOB_ID, true,
+                )
+                .unwrap();
+            let blocked = generation(
+                &cloud,
+                reopened.clone(),
+                course_id.clone(),
+                second.to_owned(),
+                GenerationAction::Create,
+                GenerationOptions {
+                    consent: true,
+                    course_session_revision: None,
+                },
+            )
+            .await;
+            assert_eq!(
+                blocked.err().as_deref(),
+                Some("Use Generate course drafts to resume this chapter with its saved context."),
+            );
+        }
+        assert_eq!(
+            run_course_step(&cloud, &reopened, course_id, 1)
+                .await
+                .err()
+                .as_deref(),
+            Some(SIGN_IN_AGAIN),
+        );
     }
 
     fn serve_once(response: &'static [u8]) -> (String, thread::JoinHandle<()>) {

@@ -1,18 +1,21 @@
-import { useEffect, useId, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { Cloud, LogOut, RefreshCw } from "lucide-react"
 import { Button, formatTime } from "../components/ui"
 import { describeError } from "../stores/library"
+import { CourseDrafting } from "./course-drafting"
 import "../theme/cloud-generation.css"
 
 interface CloudGenerationProps {
   courseId: string
   lessonId: string
+  chapterCount: number
   hasCaptions: boolean
   online: boolean
   canReplay: boolean
   onReplay: (startSeconds: number, endSeconds: number) => void
+  onDraftSaved: () => void
 }
 
 interface CloudSession {
@@ -133,7 +136,7 @@ export function CloudGeneration(props: CloudGenerationProps) {
   return <LessonGeneration key={`${props.courseId}:${props.lessonId}`} {...props} />
 }
 
-function LessonGeneration({ courseId, lessonId, hasCaptions, online, canReplay, onReplay }: CloudGenerationProps) {
+function LessonGeneration({ courseId, lessonId, chapterCount, hasCaptions, online, canReplay, onReplay, onDraftSaved }: CloudGenerationProps) {
   const headingId = useId()
   const [session, setSession] = useState<CloudSession | null>()
   const [draft, setDraft] = useState<Draft | null>(null)
@@ -144,10 +147,21 @@ function LessonGeneration({ courseId, lessonId, hasCaptions, online, canReplay, 
   const [error, setError] = useState("")
   const [consent, setConsent] = useState(false)
   const [clock, setClock] = useState(Date.now)
+  const [courseRunning, setCourseRunning] = useState(false)
+  const [draftRevision, setDraftRevision] = useState(0)
   const actionInProgress = useRef<{ id: number; task: Operation } | null>(null)
   const nextActionId = useRef(0)
   const retryMs = job?.retryAt ? Date.parse(job.retryAt) : NaN
   const waiting = Number.isFinite(retryMs) && retryMs > Math.max(clock, Date.now())
+  const expireCourseSession = useCallback(() => {
+    setSession(null)
+    setJob(undefined)
+    setError("Sign in to the cloud again to continue.")
+  }, [])
+  const updateCourseDraft = useCallback(() => {
+    onDraftSaved()
+    setDraftRevision((value) => value + 1)
+  }, [onDraftSaved])
 
   useEffect(() => {
     let active = true
@@ -156,7 +170,7 @@ function LessonGeneration({ courseId, lessonId, hasCaptions, online, canReplay, 
       () => { if (active) setDraftError("Could not read the draft saved on this device.") },
     )
     return () => { active = false }
-  }, [courseId, lessonId])
+  }, [courseId, lessonId, draftRevision])
 
   useEffect(() => {
     let active = true
@@ -172,7 +186,7 @@ function LessonGeneration({ courseId, lessonId, hasCaptions, online, canReplay, 
   }, [])
 
   useEffect(() => {
-    if (!session || !online || !hasCaptions || actionInProgress.current) {
+    if (!session || !online || !hasCaptions || courseRunning || actionInProgress.current) {
       setChecking(false)
       return
     }
@@ -185,6 +199,7 @@ function LessonGeneration({ courseId, lessonId, hasCaptions, online, canReplay, 
         setError(reply.error ? generationErrorMessage(reply.error) : "")
         if (sessionExpired) setSession(null)
         if (localDraft !== undefined) setDraft(localDraft)
+        if (localDraft) onDraftSaved()
         if (localDraft !== undefined || localDraftError) setDraftError(localDraftError)
       },
       (issue) => {
@@ -194,7 +209,7 @@ function LessonGeneration({ courseId, lessonId, hasCaptions, online, canReplay, 
       if (active) setChecking(false)
     })
     return () => { active = false }
-  }, [courseId, lessonId, session, online, hasCaptions])
+  }, [courseId, lessonId, session, online, hasCaptions, courseRunning, onDraftSaved])
 
   useEffect(() => {
     if (!Number.isFinite(retryMs) || retryMs <= Date.now()) return
@@ -206,7 +221,7 @@ function LessonGeneration({ courseId, lessonId, hasCaptions, online, canReplay, 
   async function run<T>(task: Operation, perform: () => Promise<T>, apply: (result: T) => void, failure: (issue: unknown) => string) {
     const current = actionInProgress.current
     const interrupting = task === "cancel" && current?.task === "step"
-    if ((current && !interrupting) || checking) return
+    if ((current && !interrupting) || checking || courseRunning) return
     const id = ++nextActionId.current
     actionInProgress.current = { id, task }
     setOperation(task)
@@ -270,13 +285,15 @@ function LessonGeneration({ courseId, lessonId, hasCaptions, online, canReplay, 
       }
       if (action === "create" && reply.job && !reply.error) setConsent(false)
       if (localDraft !== undefined) setDraft(localDraft)
+      if (localDraft) onDraftSaved()
       if (localDraft !== undefined || localDraftError) setDraftError(localDraftError)
     }, generationErrorMessage)
   }
 
   const canCreate = job === null || job?.status === "failed" || job?.status === "cancelled"
   const active = job?.status === "queued" || job?.status === "generating" || job?.status === "paused_quota"
-  const busy = operation !== null || checking
+  const lessonBusy = operation !== null || checking
+  const busy = lessonBusy || courseRunning
   const returnedDraft = job?.status === "ready" ? job.result : null
   const displayedDraft = draft ?? (isDraft(returnedDraft) ? returnedDraft : null)
 
@@ -329,6 +346,11 @@ function LessonGeneration({ courseId, lessonId, hasCaptions, online, canReplay, 
             {active && <Button variant="danger" disabled={busy && operation !== "step"} onClick={() => send("cancel")}>Cancel job</Button>}
           </div>
         </div>
+      )}
+
+      {online && hasCaptions && session && chapterCount > 1 && (
+        <CourseDrafting courseId={courseId} lessonStatus={job?.status} disabled={lessonBusy} onRunningChange={setCourseRunning}
+          onDraftSaved={updateCourseDraft} onSessionExpired={expireCourseSession} />
       )}
 
       {draftError && <p className="error-message" role="alert">{draftError}</p>}

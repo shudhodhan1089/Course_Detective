@@ -88,6 +88,80 @@ test("anonymous calls do not reach the job store", async () => {
   deepStrictEqual(await response.json(), { error: { code: "AUTH_REQUIRED" } });
 });
 
+test("chapter context capability is authenticated and does not need generation enabled", async () => {
+  let authentications = 0;
+  const unexpected = () => Promise.reject(new Error("unexpected job access"));
+  const handle = generationHandler(deps({
+    enabled: false,
+    authenticate: (token) => {
+      equal(token, "sample.access.token");
+      authentications++;
+      return Promise.resolve(user);
+    },
+    create: unexpected,
+    read: unexpected,
+    generate: unexpected,
+  }));
+  const headers = { authorization: "Bearer sample.access.token" };
+  for (
+    const path of [
+      "/functions/v1/generation/capabilities",
+      "/generation/capabilities",
+    ]
+  ) {
+    const url = `https://example.invalid${path}`;
+    const denied = await handle(new Request(url));
+    equal(denied.status, 401);
+    const response = await handle(new Request(url, { headers }));
+    equal(response.status, 200);
+    equal(response.headers.get("cache-control"), "no-store");
+    deepStrictEqual(await response.json(), { chapterContextV1: true });
+    const wrongMethod = await handle(
+      new Request(url, { method: "POST", headers }),
+    );
+    equal(wrongMethod.status, 405);
+    equal(wrongMethod.headers.get("allow"), "GET");
+  }
+  equal(authentications, 2);
+});
+
+test("create stores authenticated chapter context while keeping it out of the response", async () => {
+  const contextualInput = {
+    ...input,
+    context: {
+      before: [{
+        id: "private-caption-before",
+        startMs: input.source.startMs - 1_000,
+        endMs: input.source.startMs,
+        text: "Adjacent caption",
+      }],
+      after: [],
+    },
+  };
+  const handle = generationHandler(deps({
+    create: (owner, key, data) => {
+      equal(owner, user);
+      equal(key, jobId);
+      deepStrictEqual(data, contextualInput);
+      return Promise.resolve({ ...queued, input: data });
+    },
+  }));
+  const response = await handle(call("", "POST", {
+    idempotencyKey: jobId,
+    input: contextualInput,
+  }));
+  equal(response.status, 200);
+  deepStrictEqual(await response.json(), {
+    job: {
+      id: jobId,
+      status: "queued",
+      attempts: 0,
+      result: null,
+      retryAt: null,
+    },
+  });
+});
+
 test("create validates consent and stores the authenticated owner without echoing captions", async () => {
   let calls = 0;
   const handle = generationHandler(deps({

@@ -148,6 +148,15 @@ input::placeholder { color: var(--muted); }
 .chapter-list { padding: 16px 13px; }
 .chapter-list h2, .chapter-list .course-progress { margin-inline: 5px; }
 .chapter-list ol { display: grid; gap: 4px; margin-top: 15px; }
+.outline-topic ol { margin-top: 3px; }
+.outline-topic h3 { margin: 8px 8px 3px; font-size: .92rem; overflow-wrap: anywhere; }
+.outline-gap { padding: 8px; border-block-start: 1px solid var(--border); font-size: .82rem; color: var(--muted); }
+.outline-gap span { display: block; font-variant-numeric: tabular-nums; }
+.outline-chapter-summary { margin: 0 8px 7px 30px; font-size: .82rem; overflow-wrap: anywhere; }
+.outline-chapter-summary summary { color: var(--accent); cursor: pointer; }
+.outline-chapter-summary p { margin-top: 4px; }
+.outline-chapter-summary ul { list-style: disc; padding-inline-start: 16px; }
+.outline-unavailable { margin: 8px; font-size: .82rem; }
 .chapter-link { display: flex; align-items: flex-start; gap: 8px; width: 100%; padding: 10px 8px; border-radius: var(--radius-control); text-align: left; }
 .chapter-link:hover, .chapter-link[aria-current="step"] { background: var(--elevated); }
 .chapter-link svg { margin-top: 3px; color: var(--accent); }

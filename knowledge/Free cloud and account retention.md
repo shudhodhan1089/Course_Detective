@@ -12,4 +12,8 @@ The first hosted attempt signed in and saved a queued job. It returned `503 GENE
 
 On December 13, the operator replaced the Gemini key and retried. The macOS screenshot shows **Draft ready** for **The Land of the Gatekeepers**, with learning objectives, caption references and the **AI-generated draft saved on this device** confirmation. The first live generation passed. Offline reopen and hosted job recovery after restart remain on the [[CousreDetective#Next session · December 14|next-session checklist]].
 
-On December 14, a read-only SQLite query verified the live draft and all three cited cues on disk. An offline/reconnect UI fixture showed the saved draft and its captions and recovered the same job via status reads. The physical offline test and live post-restart refresh still need operator verification. This work used no Gemini requests.
+On December 14, a read-only SQLite query verified the live draft and all three cited cues on disk. An offline/reconnect fixture showed the saved draft and recovered the same job via status reads. The operator then reported that the real draft reopened offline on macOS and showed **Draft ready** after reconnecting. This closes the hosted draft recovery check.
+
+The course run requires explicit consent and uses the same Supabase project and user for every step. It stops at quota waits and errors, and restarting the app leaves the run paused until the learner resumes it. SQLite and loopback fixtures verified quota recovery with the original job and idempotency key. A hosted multi-chapter test remains open.
+
+The next Edge Function version accepts bounded context from contiguous neighboring chapters after course-wide consent. The native client checks capabilities per signed-in session, and context contributes to the existing quota calculation. The Free project still needs that function update and a two-chapter live check. [Hosted check](../supabase/README.md#verify-course-generation-with-neighboring-context)
