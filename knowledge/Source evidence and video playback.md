@@ -6,4 +6,6 @@ The source spike verified the Blender Foundation's Sintel captions and the corre
 
 Use YouTube's official IFrame player in WKWebView and WebView2. The probe checks actual playback from a nonzero seek and pauses at the segment boundary. Use a timestamped browser fallback when embedding fails. The product streams from YouTube and stores references and timestamps locally.
 
+The Windows operator reported a pass for Sintel with the published English SRT and a 2:09–2:19 lesson. The checks covered caption import, native seek and pause, and the timestamped YouTube browser link.
+
 See [[Phase 0 evidence and open checks]], [[Desktop architecture]] and [source ingestion directive](../directives/ingestion.md).

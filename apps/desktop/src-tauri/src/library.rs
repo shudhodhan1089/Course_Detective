@@ -11,8 +11,11 @@ use uuid::Uuid;
 
 use crate::transcript::{self, Format, MAX_TIMESTAMP_MS};
 
+mod chapters;
+mod generation;
+
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const MAX_LABEL_LENGTH: usize = 240;
 
 #[derive(Debug)]
@@ -75,6 +78,8 @@ pub struct CourseInput {
     creator: String,
     youtube_url: String,
     chapters: Vec<ChapterInput>,
+    #[serde(default)]
+    plan_from_captions: bool,
     pub caption_path: Option<PathBuf>,
 }
 
@@ -131,6 +136,12 @@ pub struct Library {
     path: PathBuf,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GenerationCheckpoint {
+    pub idempotency_key: String,
+    pub job_id: Option<String>,
+}
+
 impl Library {
     pub fn initialize(path: PathBuf) -> Result<Self> {
         let library = Self { path };
@@ -146,13 +157,16 @@ impl Library {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 =
             transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        match version {
-            0 => {
-                transaction.execute_batch(include_str!("../migrations/001_local_library.sql"))?;
-                transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            }
-            SCHEMA_VERSION => {}
-            _ => return Err("This library requires a newer version of CousreDetective.".into()),
+        if !(0..=SCHEMA_VERSION).contains(&version) {
+            return Err("This library requires a newer version of CousreDetective.".into());
+        }
+        if version < 1 {
+            transaction.execute_batch(include_str!("../migrations/001_local_library.sql"))?;
+        }
+        if version < 2 {
+            transaction
+                .execute_batch(include_str!("../migrations/002_generation_checkpoints.sql"))?;
+            transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         transaction.commit()?;
         Ok(library)
@@ -194,7 +208,24 @@ impl Library {
         let creator = label(&input.creator, "the creator name")?;
         let video_id = youtube_video_id(&input.youtube_url)?;
         let youtube_url = format!("https://www.youtube.com/watch?v={video_id}");
-        let chapters = validate_chapters(&input.chapters)?;
+        let mut planner = input
+            .plan_from_captions
+            .then(chapters::ChapterPlanner::default);
+        let manual_chapters = if planner.is_some() {
+            if captions.is_none() || !input.chapters.is_empty() {
+                return Err("Choose a caption file and automatic chapter planning, or enter chapters manually.".into());
+            }
+            if generation::evidence_text(title, MAX_LABEL_LENGTH).is_none()
+                || generation::evidence_text(creator, MAX_LABEL_LENGTH).is_none()
+            {
+                return Err(
+                    "Shorten the course title or creator name to plan cloud-ready chapters.".into(),
+                );
+            }
+            Vec::new()
+        } else {
+            validate_chapters(&input.chapters)?
+        };
         let course_id = Uuid::new_v4().to_string();
         let source_id = Uuid::new_v4().to_string();
 
@@ -209,6 +240,38 @@ impl Library {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![source_id, course_id, video_id, youtube_url, creator, captions.as_ref().map(|track| track.format.as_str())],
         )?;
+        if let Some(track) = captions {
+            let mut insert = transaction.prepare(
+                "INSERT INTO evidence_cues (source_id, position, original_cue_id, start_ms, end_ms, text)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            let mut position = 0_i64;
+            transcript::parse(BufReader::new(track.file), track.format, |cue| {
+                if let Some(planner) = &mut planner {
+                    planner.push(&cue)?;
+                }
+                position += 1;
+                insert.execute(params![
+                    source_id,
+                    position,
+                    cue.original_id,
+                    cue.start_ms,
+                    cue.end_ms,
+                    cue.text
+                ])?;
+                Ok::<(), LibraryError>(())
+            })?;
+        }
+
+        let chapters = match planner {
+            Some(planner) => planner
+                .finish()?
+                .into_iter()
+                .enumerate()
+                .map(|(position, (start, end))| (format!("Chapter {}", position + 1), start, end))
+                .collect(),
+            None => manual_chapters,
+        };
         {
             let mut insert = transaction.prepare(
                 "INSERT INTO lessons (id, course_id, position, title, start_ms, end_ms)
@@ -224,26 +287,6 @@ impl Library {
                     end_ms
                 ])?;
             }
-        }
-
-        if let Some(track) = captions {
-            let mut insert = transaction.prepare(
-                "INSERT INTO evidence_cues (source_id, position, original_cue_id, start_ms, end_ms, text)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            )?;
-            let mut position = 0_i64;
-            transcript::parse(BufReader::new(track.file), track.format, |cue| {
-                position += 1;
-                insert.execute(params![
-                    source_id,
-                    position,
-                    cue.original_id,
-                    cue.start_ms,
-                    cue.end_ms,
-                    cue.text
-                ])?;
-                Ok::<(), LibraryError>(())
-            })?;
         }
 
         let detail = course_detail(&transaction, &course_id)?;
@@ -409,7 +452,7 @@ fn label<'a>(value: &'a str, name: &str) -> Result<&'a str> {
     Ok(trimmed)
 }
 
-fn validate_chapters(chapters: &[ChapterInput]) -> Result<Vec<(&str, i64, i64)>> {
+fn validate_chapters(chapters: &[ChapterInput]) -> Result<Vec<(String, i64, i64)>> {
     if chapters.is_empty() {
         return Err("Add at least one lesson with start and end times.".into());
     }
@@ -421,7 +464,7 @@ fn validate_chapters(chapters: &[ChapterInput]) -> Result<Vec<(&str, i64, i64)>>
         let end_ms = milliseconds(chapter.end_seconds);
         match (start_ms, end_ms) {
             (Some(start), Some(end)) if end > start && start >= end_of_previous => {
-                valid.push((title, start, end));
+                valid.push((title.to_owned(), start, end));
                 end_of_previous = end;
             }
             _ => {
@@ -500,7 +543,11 @@ fn youtube_video_id(input: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
     use std::io::{Seek, Write};
+
+    const PROJECT: &str = "https://abcdefghijklmnopqrst.supabase.co";
+    const USER: &str = "c62387f8-0f20-4c17-abe1-72e6ca677aa6";
 
     fn course() -> CourseInput {
         CourseInput {
@@ -519,6 +566,7 @@ mod tests {
                     end_seconds: 6.0,
                 },
             ],
+            plan_from_captions: false,
             caption_path: None,
         }
     }
@@ -531,6 +579,393 @@ mod tests {
             file,
             format: Format::Vtt,
         }
+    }
+
+    fn boundary_captions() -> CaptionFile {
+        captions(
+            "WEBVTT\n\nfirst\n00:00.000 --> 00:00.500\nIntro\n\nboundary\n00:01.000 --> 00:02.000\nBoundary\n\nlast\n00:02.000 --> 00:03.000\nSecond\n",
+        )
+    }
+
+    fn draft(evidence_id: Value) -> Value {
+        json!({
+            "title": "Generated lesson",
+            "summary": "Introduce the subject.",
+            "objectives": ["Describe the subject."],
+            "sections": [{"heading": "Introduction", "body": "Lesson text.", "evidenceIds": [evidence_id]}],
+        })
+    }
+
+    fn snapshot(job_id: &str, status: &str, attempts: u8, result: Value) -> Value {
+        json!({
+            "id": job_id, "status": status, "attempts": attempts, "retryAt": null, "result": result
+        })
+    }
+
+    #[test]
+    fn planned_chapters_keep_crossing_cue_ids_and_resume_the_first_draft_after_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite3");
+        let library = Library::initialize(path.clone()).unwrap();
+        let mut input = course();
+        input.chapters.clear();
+        input.plan_from_captions = true;
+        let track = captions(concat!(
+            "WEBVTT\n\nfirst\n00:00.000 --> 00:03.000\nOpening\n\n",
+            "crossing\n09:59.000 --> 10:03.000\nBoundary\n\n",
+            "last\n21:00.000 --> 21:02.000\nClosing\n",
+        ));
+        let detail = library.create_course(input, Some(track)).unwrap();
+        assert_eq!(
+            detail
+                .lessons
+                .iter()
+                .map(|lesson| (lesson.start_seconds, lesson.end_seconds))
+                .collect::<Vec<_>>(),
+            [(0.0, 600.0), (600.0, 603.0), (1260.0, 1262.0)]
+        );
+        let course_id = &detail.summary.id;
+        let first = &detail.lessons[0].id;
+        let second = &detail.lessons[1].id;
+        let left = library.generation_input(course_id, first).unwrap();
+        let right = library.generation_input(course_id, second).unwrap();
+        assert_eq!(left["cues"][1]["id"], right["cues"][0]["id"]);
+        assert_eq!(left["cues"][1]["endMs"], 600_000);
+        assert_eq!(right["cues"][0]["startMs"], 600_000);
+        let original_id: String = library
+            .connect()
+            .unwrap()
+            .query_row(
+                "SELECT original_cue_id FROM evidence_cues WHERE position = 2",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(original_id, "crossing");
+
+        let checkpoint = library
+            .prepare_generation_checkpoint(course_id, first, PROJECT, USER)
+            .unwrap();
+        let job = Uuid::new_v4().to_string();
+        let mut paused = snapshot(&job, "paused_quota", 1, Value::Null);
+        paused["retryAt"] = json!("2026-12-15T00:00:00.000Z");
+        library
+            .save_generation_checkpoint(
+                course_id,
+                first,
+                PROJECT,
+                USER,
+                &checkpoint.idempotency_key,
+                &paused,
+            )
+            .unwrap();
+        drop(library);
+
+        let library = Library::initialize(path.clone()).unwrap();
+        assert_eq!(library.get_course(course_id).unwrap().lessons[0].id, *first);
+        let resumed = library
+            .prepare_generation_checkpoint(course_id, first, PROJECT, USER)
+            .unwrap();
+        assert_eq!(resumed.idempotency_key, checkpoint.idempotency_key);
+        assert_eq!(resumed.job_id.as_deref(), Some(job.as_str()));
+        assert!(library
+            .load_generation_checkpoint(course_id, second, PROJECT, USER)
+            .unwrap()
+            .is_none());
+        let result = draft(left["cues"][1]["id"].clone());
+        library
+            .save_generation_checkpoint(
+                course_id,
+                first,
+                PROJECT,
+                USER,
+                &checkpoint.idempotency_key,
+                &snapshot(&job, "ready", 2, result.clone()),
+            )
+            .unwrap();
+        drop(library);
+        assert_eq!(
+            Library::initialize(path)
+                .unwrap()
+                .latest_generation_draft(course_id, first)
+                .unwrap(),
+            Some(result)
+        );
+    }
+
+    #[test]
+    fn automatic_planning_splits_escaped_text_budgets_and_rejects_an_indivisible_overlap() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::initialize(dir.path().join("library.sqlite3")).unwrap();
+        let mut input = course();
+        input.chapters.clear();
+        input.plan_from_captions = true;
+        let text = "\\\"".repeat(2_000);
+        let mut dense = String::from("WEBVTT\n\n");
+        for i in 0..12 {
+            dense.push_str(&format!(
+                "00:{i:02}.000 --> 00:{:02}.000\n{text}\n\n",
+                i + 1
+            ));
+        }
+        let detail = library
+            .create_course(input, Some(captions(&dense)))
+            .unwrap();
+        assert!(detail.lessons.len() > 1);
+        for lesson in detail.lessons {
+            assert!(library
+                .generation_input(&detail.summary.id, &lesson.id)
+                .is_ok());
+        }
+
+        let mut input = course();
+        input.chapters.clear();
+        input.plan_from_captions = true;
+        let same_time = format!(
+            "WEBVTT\n\n{}",
+            format!("00:00.000 --> 00:01.000\n{text}\n\n").repeat(12)
+        );
+        let error = library
+            .create_course(input, Some(captions(&same_time)))
+            .unwrap_err();
+        assert!(error.to_string().contains("overlap at one timestamp"));
+        assert_eq!(library.list_courses().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn migrates_version_one_without_losing_the_existing_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite3");
+        let existing = Library { path: path.clone() };
+        let connection = existing.connect().unwrap();
+        connection
+            .execute_batch(include_str!("../migrations/001_local_library.sql"))
+            .unwrap();
+        connection.pragma_update(None, "user_version", 1).unwrap();
+        drop(connection);
+        let course = existing
+            .create_course(course(), Some(boundary_captions()))
+            .unwrap();
+        let id = &course.summary.id;
+        let lesson = &course.lessons[0].id;
+        existing.set_lesson_completed(id, lesson, true).unwrap();
+
+        let migrated = Library::initialize(path.clone()).unwrap();
+        let detail = migrated.get_course(id).unwrap();
+        assert!(detail.has_captions && detail.lessons[0].completed);
+        assert_eq!(
+            migrated.list_lesson_cues(id, lesson, 0, 50).unwrap().len(),
+            2
+        );
+        let checkpoint = migrated
+            .prepare_generation_checkpoint(id, lesson, PROJECT, USER)
+            .unwrap();
+        assert_eq!(
+            Library::initialize(path)
+                .unwrap()
+                .load_generation_checkpoint(id, lesson, PROJECT, USER)
+                .unwrap(),
+            Some(checkpoint)
+        );
+    }
+
+    #[test]
+    fn generation_input_clips_cues_and_rejects_empty_or_oversized_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::initialize(dir.path().join("library.sqlite3")).unwrap();
+        let detail = library
+            .create_course(course(), Some(boundary_captions()))
+            .unwrap();
+        let id = &detail.summary.id;
+        let first = library.generation_input(id, &detail.lessons[0].id).unwrap();
+        let second = library.generation_input(id, &detail.lessons[1].id).unwrap();
+        assert_eq!(
+            first["source"],
+            json!({"videoId": "M7lc1UVf-VE", "title": "Captioned course", "creator": "The creator",
+                   "startMs": 0, "endMs": 1500})
+        );
+        assert_eq!(first["cues"][1]["id"], second["cues"][0]["id"]);
+        assert_eq!(first["cues"][1]["startMs"], 1000);
+        assert_eq!(first["cues"][1]["endMs"], 1500);
+        assert_eq!(second["cues"][0]["startMs"], 1500);
+        assert_eq!(second["cues"][0]["endMs"], 2000);
+        assert_eq!(first["cues"][1]["text"], "Boundary");
+        let requested = [
+            first["cues"][1]["id"].as_str().unwrap().to_owned(),
+            first["cues"][0]["id"].as_str().unwrap().to_owned(),
+            format!("{}:1", Uuid::new_v4()),
+        ];
+        assert_eq!(
+            library
+                .draft_citations(id, &detail.lessons[1].id, &requested)
+                .unwrap(),
+            vec![second["cues"][0].clone()]
+        );
+        assert!(library
+            .draft_citations("different course", &detail.lessons[0].id, &requested)
+            .is_err());
+        assert!(library
+            .generation_input("different course", &detail.lessons[0].id)
+            .is_err());
+
+        let empty = library.create_course(course(), None).unwrap();
+        assert!(library
+            .generation_input(&empty.summary.id, &empty.lessons[0].id)
+            .is_err());
+        let mut long_enough = course();
+        long_enough.chapters[1].end_seconds = 1202.0;
+        let long_enough = library
+            .create_course(long_enough, Some(boundary_captions()))
+            .unwrap();
+        assert!(library
+            .generation_input(&long_enough.summary.id, &long_enough.lessons[1].id)
+            .is_err());
+
+        let cue = format!("00:00.000 --> 00:01.000\n{}\n\n", "x".repeat(4096));
+        let dense = format!("WEBVTT\n\n{}", cue.repeat(13));
+        let detail = library
+            .create_course(course(), Some(captions(&dense)))
+            .unwrap();
+        let error = library
+            .generation_input(&detail.summary.id, &detail.lessons[0].id)
+            .unwrap_err();
+        assert!(error.to_string().contains("48 KiB"));
+    }
+
+    #[test]
+    fn reuses_keys_across_restart_and_keeps_a_validated_draft_after_stale_responses() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.sqlite3");
+        let library = Library::initialize(path.clone()).unwrap();
+        let detail = library
+            .create_course(course(), Some(boundary_captions()))
+            .unwrap();
+        let id = &detail.summary.id;
+        let lesson = &detail.lessons[0].id;
+        let prepared = library
+            .prepare_generation_checkpoint(id, lesson, PROJECT, USER)
+            .unwrap();
+        assert!(prepared.job_id.is_none());
+        drop(library);
+
+        let library = Library::initialize(path.clone()).unwrap();
+        let project_url = format!("{PROJECT}/");
+        assert_eq!(
+            library
+                .prepare_generation_checkpoint(id, lesson, &project_url, USER)
+                .unwrap(),
+            prepared
+        );
+        assert!(library
+            .load_generation_checkpoint(id, lesson, PROJECT, &Uuid::new_v4().to_string())
+            .unwrap()
+            .is_none());
+        let job = Uuid::new_v4().to_string();
+        let input = library.generation_input(id, lesson).unwrap();
+        let result = draft(input["cues"][0]["id"].clone());
+        for update in [
+            snapshot(&job, "generating", 1, Value::Null),
+            snapshot(&job, "ready", 1, result.clone()),
+            snapshot(&job, "queued", 0, Value::Null),
+            snapshot(&job, "cancelled", 1, Value::Null),
+        ] {
+            library
+                .save_generation_checkpoint(
+                    id,
+                    lesson,
+                    PROJECT,
+                    USER,
+                    &prepared.idempotency_key,
+                    &update,
+                )
+                .unwrap();
+        }
+        let ready = library
+            .prepare_generation_checkpoint(id, lesson, PROJECT, USER)
+            .unwrap();
+        assert_eq!(ready.idempotency_key, prepared.idempotency_key);
+        assert_eq!(ready.job_id.as_deref(), Some(job.as_str()));
+        drop(library);
+
+        let library = Library::initialize(path).unwrap();
+        assert_eq!(
+            library.latest_generation_draft(id, lesson).unwrap(),
+            Some(result)
+        );
+        library.delete_course(id).unwrap();
+        let count: u32 = library
+            .connect()
+            .unwrap()
+            .query_row("SELECT count(*) FROM generation_checkpoints", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn terminal_failure_can_restart_without_reviving_a_cancelled_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = Library::initialize(dir.path().join("library.sqlite3")).unwrap();
+        let detail = library
+            .create_course(course(), Some(boundary_captions()))
+            .unwrap();
+        let id = &detail.summary.id;
+        let lesson = &detail.lessons[0].id;
+        let original = library
+            .prepare_generation_checkpoint(id, lesson, PROJECT, USER)
+            .unwrap();
+        let original_job = Uuid::new_v4().to_string();
+        let valid_input = library.generation_input(id, lesson).unwrap();
+        let late = snapshot(
+            &original_job,
+            "ready",
+            1,
+            draft(valid_input["cues"][0]["id"].clone()),
+        );
+        library
+            .save_generation_checkpoint(
+                id,
+                lesson,
+                PROJECT,
+                USER,
+                &original.idempotency_key,
+                &snapshot(&original_job, "cancelled", 1, Value::Null),
+            )
+            .unwrap();
+        library
+            .save_generation_checkpoint(id, lesson, PROJECT, USER, &original.idempotency_key, &late)
+            .unwrap();
+        let replacement = library
+            .prepare_generation_checkpoint(id, lesson, PROJECT, USER)
+            .unwrap();
+        assert_ne!(replacement.idempotency_key, original.idempotency_key);
+        library
+            .save_generation_checkpoint(id, lesson, PROJECT, USER, &original.idempotency_key, &late)
+            .unwrap();
+        assert_eq!(
+            library
+                .load_generation_checkpoint(id, lesson, PROJECT, USER)
+                .unwrap(),
+            Some(replacement.clone())
+        );
+
+        let next_job = Uuid::new_v4().to_string();
+        let invalid = snapshot(&next_job, "ready", 1, draft(json!("invented-cue")));
+        assert!(library
+            .save_generation_checkpoint(
+                id,
+                lesson,
+                PROJECT,
+                USER,
+                &replacement.idempotency_key,
+                &invalid
+            )
+            .is_err());
+        assert!(library
+            .latest_generation_draft(id, lesson)
+            .unwrap()
+            .is_none());
     }
 
     #[test]

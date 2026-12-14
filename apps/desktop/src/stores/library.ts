@@ -36,6 +36,7 @@ interface NewCourse {
   creator: string
   youtubeUrl: string
   chapters: Chapter[]
+  planFromCaptions?: boolean
   captionPath?: string
 }
 

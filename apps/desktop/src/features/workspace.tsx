@@ -5,8 +5,10 @@ import {
 } from "lucide-react"
 import { Button, CourseProgress, formatTime } from "../components/ui"
 import { openYouTube, playLesson } from "../player/playback"
+import { usePlaybackReachability } from "../player/reachability"
 import { cuePageSize, describeError, listLessonCues, useLibrary } from "../stores/library"
 import type { CourseDetail, Cue, Lesson } from "../stores/library"
+import { CloudGeneration } from "./cloud-generation"
 
 export function Workspace({ id, online, onBack, onDeleted }: {
   id: string
@@ -23,6 +25,7 @@ export function Workspace({ id, online, onBack, onDeleted }: {
   const [error, setError] = useState("")
   const operation = useRef(false)
   const confirm = useRef<HTMLDialogElement>(null)
+  const playback = usePlaybackReachability(online)
 
   useEffect(() => {
     let active = true
@@ -51,6 +54,13 @@ export function Workspace({ id, online, onBack, onDeleted }: {
       operation.current = false
       setBusy(false)
     }
+  }
+
+  function runPlayback(action: () => Promise<void>, fallback: string) {
+    return run(async () => {
+      if (!await playback.refresh()) throw new Error("YouTube is unreachable. Your captions and progress are still available.")
+      await action()
+    }, fallback)
   }
 
   const lesson = course?.lessons.find((item) => item.id === lessonId)
@@ -94,15 +104,22 @@ export function Workspace({ id, online, onBack, onDeleted }: {
                 <div className="lesson-header panel">
                   <div><h2>{lesson.title}</h2><p><Clock3 size={15} aria-hidden />{formatTime(lesson.startSeconds)} to {formatTime(lesson.endSeconds)}</p></div>
                   <div className="lesson-actions">
-                    <Button disabled={!online || busy} onClick={() => void run(async () => { await playLesson(course.videoId, lesson) }, "Could not open the player. Try YouTube in your browser.")}><Play size={17} aria-hidden /> Play lesson</Button>
-                    <Button variant="secondary" disabled={!online || busy} onClick={() => void run(() => openYouTube(course.videoId, lesson.startSeconds), "Could not open YouTube.")}>Open YouTube <ArrowUpRight size={17} aria-hidden /></Button>
+                    <Button disabled={playback.available !== true || busy} onClick={() => void runPlayback(async () => { await playLesson(course.videoId, lesson) }, "Could not open the player. Try YouTube in your browser.")}><Play size={17} aria-hidden /> Play lesson</Button>
+                    <Button variant="secondary" disabled={playback.available !== true || busy} onClick={() => void runPlayback(() => openYouTube(course.videoId, lesson.startSeconds), "Could not open YouTube.")}>Open YouTube <ArrowUpRight size={17} aria-hidden /></Button>
                     <Button variant={lesson.completed ? "ghost" : "secondary"} disabled={busy} onClick={() => void run(async () => setCourse(await complete(id, lesson.id, !lesson.completed)), "Could not update lesson progress.")}>
                       <Check size={17} aria-hidden />{lesson.completed ? "Mark incomplete" : "Mark complete"}
                     </Button>
                   </div>
-                  {!online && <p>Playback requires an internet connection. Your captions and progress are available here.</p>}
+                  {playback.available === null && <p role="status">Checking playback connection…</p>}
+                  {playback.available === false && <p role="status">Video playback requires a connection to YouTube. Your captions and progress are available here.</p>}
                 </div>
-                <Captions key={lesson.id} course={course} lesson={lesson} online={online} onOpen={(start) => void run(() => openYouTube(course.videoId, start), "Could not open YouTube.")} />
+                <Captions key={lesson.id} course={course} lesson={lesson} online={playback.available === true && !busy} onOpen={(start) => void runPlayback(() => openYouTube(course.videoId, start), "Could not open YouTube.")} />
+                <CloudGeneration courseId={course.id} lessonId={lesson.id} hasCaptions={course.hasCaptions} online={online}
+                  canReplay={playback.available === true && !busy}
+                  onReplay={(startSeconds, endSeconds) => void runPlayback(async () => {
+                    await playLesson(course.videoId, { startSeconds, endSeconds })
+                  }, "Could not replay this caption.")}
+                />
               </section>
             )}
           </div>

@@ -107,7 +107,8 @@ function Initialize-Rust {
 
     $rustup = Find-Rustup
     if (-not $rustup) {
-        Install-WinGetPackage 'Rustlang.Rustup'
+        Write-Host 'Installing the Rustup launcher first. The compiler download will run visibly in this window.'
+        Install-WinGetPackage 'Rustlang.Rustup' '-y --default-toolchain none'
         $rustup = Find-Rustup
     }
     if (-not $rustup) { throw 'Rustup was not detected after installation. Reopen PowerShell and rerun this script.' }
@@ -116,7 +117,7 @@ function Initialize-Rust {
     $toolchains = & $rustup toolchain list
     if ($LASTEXITCODE -ne 0) { throw 'Rustup could not list the available toolchains.' }
     if (-not ($toolchains -match "^$([regex]::Escape($Toolchain))(?:\s|$)")) {
-        Invoke-Check 'Rust MSVC toolchain installation' $rustup @('toolchain', 'install', $Toolchain, '--profile', 'minimal')
+        Invoke-Check 'Rust MSVC compiler download and installation' $rustup @('toolchain', 'install', $Toolchain, '--profile', 'minimal', '--no-self-update')
     }
     $env:RUSTUP_TOOLCHAIN = $Toolchain
     $versionLine = & $rustup run $Toolchain rustc --version
@@ -180,7 +181,8 @@ try {
         Where-Object Path -eq $application
     if ($runningBuild) { throw 'Close the running CousreDetective verification build so Windows can replace its executable.' }
 
-    $unitTests = @(Get-ChildItem -LiteralPath 'tests\unit' -Filter '*.test.mjs' -File -Recurse |
+    $unitTests = @(Get-ChildItem -LiteralPath 'tests\unit' -File -Recurse |
+        Where-Object Name -match '\.test\.(?:mjs|ts)$' |
         Sort-Object FullName | ForEach-Object FullName)
     if ($unitTests.Count -eq 0) { throw 'No Node unit tests were found.' }
     Invoke-Check 'Node unit tests' $node (@('--max-old-space-size=64', '--test') + $unitTests)

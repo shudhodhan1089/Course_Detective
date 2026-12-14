@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core"
 import { openUrl } from "@tauri-apps/plugin-opener"
-import type { Lesson } from "../stores/library"
+import type { Chapter } from "../stores/library"
 
-export function playLesson(videoId: string, lesson: Lesson) {
+export function playLesson(videoId: string, lesson: Pick<Chapter, "startSeconds" | "endSeconds">) {
   return invoke("open_lesson_player", {
     videoId,
     startSeconds: lesson.startSeconds,

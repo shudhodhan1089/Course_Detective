@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The local library can read selected captions and launch the YouTube fallback.",
+  "description": "The main desktop window manages the library, the authenticated generation workflow, and video playback.",
   "local": true,
   "webviews": ["main"],
   "permissions": [
@@ -12,6 +12,13 @@
     "allow-update-course",
     "allow-delete-course",
     "allow-list-lesson-cues",
+    "allow-cloud-session-status",
+    "allow-cloud-sign-in",
+    "allow-cloud-sign-out",
+    "allow-cloud-generation",
+    "allow-local-generation-draft",
+    "allow-local-draft-citations",
+    "allow-youtube-reachable",
     "allow-open-lesson-player",
     "dialog:allow-open",
     {

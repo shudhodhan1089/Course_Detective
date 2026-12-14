@@ -43,4 +43,46 @@ All ten Rust tests passed on arm64 macOS. Formatting and Clippy with warnings de
 
 Course creation and caption import run in one transaction. The native file-picker grant limits caption access, and the parser reads one UTF-8 SRT or WebVTT block at a time. The separate player has a platform-specific synthetic HTTPS origin and no privileged Tauri capabilities. The library keeps a timestamped browser fallback available.
 
-The operator requested a repeatable Windows run. [verify-windows.ps1](../verify-windows.ps1) prepares the x64 MSVC environment, reuses available tools, restores locked dependencies, runs tests and lints, builds the Tauri app, and writes a local transcript. An optional NSIS build and the legacy WebView2 probe use the same command entry point. PowerShell parsing and orchestration checks passed on macOS with Windows tools simulated. Native Windows provisioning and a full run remain open.
+The operator requested a repeatable Windows run. [verify-windows.ps1](../verify-windows.ps1) prepares the x64 MSVC environment, reuses available tools, restores locked dependencies, runs tests and lints, builds the Tauri app, and writes a local transcript. An optional NSIS build and the legacy WebView2 probe use the same command entry point. PowerShell parsing and orchestration checks passed on macOS with Windows tools simulated.
+
+## 2026-12-13 · Native Windows verification
+
+The first verifier run finished successfully on Windows build 10.0.26300.0 (AMD64), WebView2 159.0.4402.55, Node 26.15.0, and Rust 1.100.1. The supplied log confirms seven passing Node tests, ten passing Rust tests, formatting, Clippy, the frontend type check and Tauri build, and startup of the debug executable.
+
+The operator then verified the Sintel course in the running Windows app. Caption import, in-app segment playback, timestamped browser fallback and offline reopening with saved captions and progress all passed. The equivalent manual check in the bundled macOS app and the Windows NSIS installer check remain open.
+
+WinGet showed a blank child window during Rustup setup on that run and later completed. The revised verifier installs the Rustup launcher first and runs the compiler download in the verification terminal for visible progress. That revision passed a simulated check and was not part of the supplied run. [Rustup installer options](https://rust-lang.github.io/rustup/installation/other)
+
+## 2026-12-13 · Phase 2 backend started
+
+The local Supabase migration and Edge Function implement authenticated creation, lookup, processing and cancellation of a job for one caption segment. The service reserves a short lease and quota under a database lock. It validates Gemini's structured output and its cue references before saving a lesson. Job reads filter by owner, and cancellation and expiry reject stale writes. The server requires both free-tier attestation and configured project quotas before making a provider call.
+
+All 22 Node unit tests passed. Deno type checking, lint and formatting passed. A disposable PostgreSQL 18.1 instance passed the migration assertions for ownership, idempotency, leases, quota pauses, cancellation and retention boundaries. The Windows verifier now discovers TypeScript as well as JavaScript unit suites and passed its simulated orchestration checks again. Tests used local fixtures and simulated responses, with zero Gemini requests.
+
+Hosted acceptance remains pending. Record the project's actual Gemini limits before enabling live calls. [Backend verification and configuration](../supabase/README.md)
+
+The operator reported four passes on the bundled macOS app for the same Sintel course. The transcript and progress survived offline reopening. The playback buttons still opened empty destinations while offline, which is a separate usability defect from local data retention. This closes the manual course data and connected playback checks on both platforms.
+
+The course workspace now checks YouTube reachability before opening video or browser playback. It refreshes the check while visible, and captions and progress remain available independently. A browser regression test with simulated native responses passed for false-online reporting, recovery and a late disconnect.
+
+The desktop now uses native Supabase sign-in and generation commands. The SQLite v2 migration preserves the existing library and adds project-and-account checkpoints and offline drafts. The lesson panel requires consent to queue and an explicit action to generate. The app revalidates section citations against local caption cues before storing results. Auth tokens live in process memory.
+
+Eighteen Rust tests, 22 Node tests, Clippy, the frontend build and the arm64 macOS debug bundle passed. A simulated desktop flow verified sign-in, consent, queueing, one explicit generation step, sign-out and offline draft reopening. These tests made no live Gemini requests. A hosted run and a manual retest of physical network loss remain open.
+
+The operator's first hosted attempt signed in and queued a draft. The generation step returned `GENERATION_DISABLED`. The handler returns that error before quota reservation or provider access when the gateway's configuration check fails. Which setting failed is unverified. The queued job can be retried after correcting project secrets. [Recovery steps](../supabase/README.md#enable-live-generation)
+
+Later screenshots show two `502` generation steps after the initial `503` errors. The queued job shows one attempt and a retry time. The dashboard digests matched the expected free-only flag and the shown 15 RPM, 250,000 input TPM and 500 RPD limits. The Edge Function now logs bounded, allowlisted Gemini diagnostics and preserves its retry checkpoint. All 23 Node tests and the Deno type, lint and formatting checks passed. No live Gemini request or hosted deployment was made during diagnosis. [Recovery steps](../supabase/README.md#enable-live-generation)
+
+The operator deployed the diagnostics and supplied a log showing upstream Gemini `401 UNAUTHENTICATED` with a successful hosted job read. The log confirms the credential failure without identifying the exact defect in the old key. The operator can smoke-test a new AI Studio Authorization key from the same Free project and update the Supabase function secret before retrying. [Recovery steps](../supabase/README.md#enable-live-generation)
+
+Replaced the photo-based native icon with the operator's mountain artwork in PNG, ICNS and ICO formats. The macOS debug build passed with the workspace Rust toolchain and the new ICNS. The Windows ICO passed format and size checks. The Windows bundle has yet to be rebuilt for this icon.
+
+The operator replaced the Gemini API key in Supabase and successfully generated the first live draft on macOS. The screenshot shows **Draft ready**, the lesson **The Land of the Gatekeepers**, caption references and local-save confirmation. The offline reopen and hosted recovery checks for that same draft remain pending. [Next-session checklist](../knowledge/CousreDetective.md#next-session--december-14)
+
+## 2026-12-14 · Draft citations and initial long-course planning
+
+A read-only check of the existing Mac library found the live draft and three matching caption references within its chapter. Draft citations now resolve through the native lesson evidence query, display local caption text and replay only the cited span. The offline/reconnect browser fixture passed with simulated native responses. It confirmed the reopened draft, read-only status recovery and the exact replay bounds. Native UI automation timed out, so a physical disconnect and live post-restart refresh remain open.
+
+The **Plan from captions** import mode creates time- and evidence-bounded chapters in the same SQLite transaction as their captions. When a caption crosses a cut, both adjacent chapters preserve its cue ID and clip it to their bounds. Each chapter uses the current consent gate and durable generation checkpoint. A fixture reopened the first paused job and then its validated draft. Deliberate outline-context overlap, a hierarchical outline and automatic sequencing remain open.
+
+All 21 Rust and 23 Node tests passed. Deno checks, Clippy, the disposable PostgreSQL suite, the create-mode and citation browser fixtures, and the arm64 macOS debug bundle passed. The local sandbox initially blocked Chrome and loopback or shared-memory fixtures. Those checks passed in isolated local test processes under tool approval. The Windows verifier simulation and all six ICO sizes passed. The native Windows build and install remain open. This session used no live Gemini requests.

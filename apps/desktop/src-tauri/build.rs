@@ -7,6 +7,13 @@ fn main() {
         "update_course",
         "delete_course",
         "list_lesson_cues",
+        "cloud_session_status",
+        "cloud_sign_in",
+        "cloud_sign_out",
+        "cloud_generation",
+        "local_generation_draft",
+        "local_draft_citations",
+        "youtube_reachable",
         "open_lesson_player",
     ]);
     let attributes = tauri_build::Attributes::new().app_manifest(manifest);

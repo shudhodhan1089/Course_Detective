@@ -1,0 +1,4 @@
+project_id = "cousredetective"
+
+[functions.generation]
+verify_jwt = true

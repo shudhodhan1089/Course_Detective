@@ -27,6 +27,7 @@ export function CreateCourse({ initialUrl, onBack, onCreated }: {
   const [title, setTitle] = useState("")
   const [creator, setCreator] = useState("")
   const [chapters, setChapters] = useState<DraftChapter[]>([{ id: 1, title: "", start: "0:00", end: "" }])
+  const [planFromCaptions, setPlanFromCaptions] = useState(false)
   const [captionPath, setCaptionPath] = useState<string>()
   const [error, setError] = useState("")
   const [saving, setSaving] = useState(false)
@@ -56,7 +57,7 @@ export function CreateCourse({ initialUrl, onBack, onCreated }: {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy.current) return
-    const normalized = chapters.map((chapter) => ({
+    const normalized = planFromCaptions ? [] : chapters.map((chapter) => ({
       title: chapter.title.trim(),
       startSeconds: parseTime(chapter.start),
       endSeconds: parseTime(chapter.end),
@@ -68,6 +69,10 @@ export function CreateCourse({ initialUrl, onBack, onCreated }: {
       setError("Enter a YouTube URL, course title and creator.")
       return
     }
+    if (planFromCaptions && !captionPath) {
+      setError("Choose an SRT or WebVTT file to plan chapters from captions.")
+      return
+    }
     if (invalid >= 0) {
       setError(`Check chapter ${invalid + 1}. Enter a title and an end time after the start, without overlapping an earlier chapter.`)
       return
@@ -76,7 +81,7 @@ export function CreateCourse({ initialUrl, onBack, onCreated }: {
     setError("")
     setSaving(true)
     try {
-      const course = await add({ title: title.trim(), creator: creator.trim(), youtubeUrl: url.trim(), chapters: normalized, captionPath })
+      const course = await add({ title: title.trim(), creator: creator.trim(), youtubeUrl: url.trim(), chapters: normalized, planFromCaptions, captionPath })
       onCreated(course.id)
     } catch (issue) {
       setError(describeError(issue, "Could not save this course."))
@@ -101,19 +106,29 @@ export function CreateCourse({ initialUrl, onBack, onCreated }: {
         </fieldset>
         <fieldset className="form-panel panel" disabled={saving}>
           <legend>Chapters</legend>
-          <p className="field-hint" id="time-format">Enter times in seconds, M:SS, or H:MM:SS. Add chapters in playback order.</p>
-          {chapters.map((chapter, index) => (
-            <div className="chapter-row" key={chapter.id}>
-              <label>{`Chapter ${index + 1} title`}<input value={chapter.title} required onChange={(event) => changeChapter(chapter.id, { title: event.target.value })} /></label>
-              <label>Start<input aria-label={`Chapter ${index + 1} start`} aria-describedby="time-format" required value={chapter.start} onChange={(event) => changeChapter(chapter.id, { start: event.target.value })} /></label>
-              <label>End<input aria-label={`Chapter ${index + 1} end`} aria-describedby="time-format" required value={chapter.end} onChange={(event) => changeChapter(chapter.id, { end: event.target.value })} placeholder="12:00" /></label>
-              {chapters.length > 1 && <Button variant="ghost" className="icon-button" aria-label={`Remove chapter ${index + 1}`} onClick={() => setChapters((current) => current.filter((item) => item.id !== chapter.id))}><X size={17} aria-hidden /></Button>}
-            </div>
-          ))}
-          <Button variant="secondary" onClick={addChapter}><Plus size={17} aria-hidden /> Add chapter</Button>
+          <div className="caption-actions">
+            <Button variant={planFromCaptions ? "secondary" : "primary"} aria-pressed={!planFromCaptions} onClick={() => { setPlanFromCaptions(false); setError("") }}>Enter times</Button>
+            <Button variant={planFromCaptions ? "primary" : "secondary"} aria-pressed={planFromCaptions} onClick={() => { setPlanFromCaptions(true); setError("") }}>Plan from captions</Button>
+          </div>
+          {planFromCaptions ? (
+            <p className="field-hint">Create chapter windows from the caption file on this device. You can queue a draft for each chapter after import.</p>
+          ) : (
+            <>
+              <p className="field-hint" id="time-format">Enter times in seconds, M:SS, or H:MM:SS. Add chapters in playback order.</p>
+              {chapters.map((chapter, index) => (
+                <div className="chapter-row" key={chapter.id}>
+                  <label>{`Chapter ${index + 1} title`}<input value={chapter.title} required onChange={(event) => changeChapter(chapter.id, { title: event.target.value })} /></label>
+                  <label>Start<input aria-label={`Chapter ${index + 1} start`} aria-describedby="time-format" required value={chapter.start} onChange={(event) => changeChapter(chapter.id, { start: event.target.value })} /></label>
+                  <label>End<input aria-label={`Chapter ${index + 1} end`} aria-describedby="time-format" required value={chapter.end} onChange={(event) => changeChapter(chapter.id, { end: event.target.value })} placeholder="12:00" /></label>
+                  {chapters.length > 1 && <Button variant="ghost" className="icon-button" aria-label={`Remove chapter ${index + 1}`} onClick={() => setChapters((current) => current.filter((item) => item.id !== chapter.id))}><X size={17} aria-hidden /></Button>}
+                </div>
+              ))}
+              <Button variant="secondary" onClick={addChapter}><Plus size={17} aria-hidden /> Add chapter</Button>
+            </>
+          )}
         </fieldset>
         <fieldset className="form-panel panel" disabled={saving}>
-          <legend>Captions <span className="optional">Optional</span></legend>
+          <legend>Captions <span className="optional">{planFromCaptions ? "Required" : "Optional"}</span></legend>
           <p className="field-hint">Import an SRT or WebVTT file you have permission to use. The text stays on this device.</p>
           <div className="caption-actions">
             <Button variant="secondary" onClick={() => void chooseCaption()}><FileText size={17} aria-hidden />{captionPath ? "Change file" : "Choose caption file"}</Button>

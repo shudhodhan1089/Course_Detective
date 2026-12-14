@@ -23,6 +23,8 @@ npm run dev
 
 Create a local course with a YouTube video URL, creator attribution and one or more timestamped chapter ranges. You can attach an authorized SRT or WebVTT file from your computer. Course data, caption evidence and progress are stored locally in SQLite.
 
+When creating a course, choose **Enter times** for manual chapters or **Plan from captions** to create bounded chapters from an authorized SRT or WebVTT file. Planning runs on the device and saves the chapters with their source captions. The **Cloud lesson draft** panel lets you queue and generate a draft for each chapter after signing in and granting consent. Open the timestamp on a saved draft to read the cited caption, or replay the cited span while connected to YouTube. [Cloud workflow and verification](supabase/README.md)
+
 ## One-command Windows verification
 
 On a Windows x64 machine, open PowerShell in the latest project checkout and run the verifier.
@@ -31,7 +33,7 @@ On a Windows x64 machine, open PowerShell in the latest project checkout and run
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\verify-windows.ps1
 ```
 
-The first run can take several minutes. The verifier reuses installed tools and uses WinGet for missing Node.js, WebView2, Rust and Visual Studio C++ build tools. It loads the C++ and Rust environments for this run, restores locked dependencies, runs the Node and Rust tests and Rust lint checks, builds the Tauri desktop app, and launches it. The build type-checks the frontend. This local workflow needs no Supabase or Gemini credentials.
+The first run can take several minutes. The verifier reuses installed tools and uses WinGet for missing Node.js, WebView2, Rustup and Visual Studio C++ build tools. It downloads the Rust compiler in the verification terminal after installing Rustup, so its status appears in the verification log. It loads the C++ and Rust environments for this run, restores locked dependencies, runs the Node and Rust tests and Rust lint checks, builds the Tauri desktop app, and launches it. The build type-checks the frontend. This local workflow needs no Supabase or Gemini credentials.
 
 - Add `-NoLaunch` for automated checks and a desktop build without launching the app or probe.
 - Add `-BuildInstaller` to build an unsigned NSIS installer and display its SHA-256.

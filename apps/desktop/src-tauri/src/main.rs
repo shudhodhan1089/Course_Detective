@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cloud;
 mod commands;
 mod library;
+mod network;
 mod player;
 mod transcript;
 
@@ -17,6 +19,7 @@ fn main() {
             std::fs::create_dir_all(&data_dir)?;
             let library = library::Library::initialize(data_dir.join("library.sqlite3"))?;
             app.manage(library);
+            app.manage(cloud::CloudState::new()?);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -27,6 +30,13 @@ fn main() {
             commands::update_course,
             commands::delete_course,
             commands::list_lesson_cues,
+            cloud::cloud_session_status,
+            cloud::cloud_sign_in,
+            cloud::cloud_sign_out,
+            cloud::cloud_generation,
+            cloud::local_generation_draft,
+            cloud::local_draft_citations,
+            network::youtube_reachable,
             player::open_lesson_player,
         ])
         .run(tauri::generate_context!())
