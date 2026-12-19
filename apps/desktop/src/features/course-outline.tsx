@@ -71,7 +71,7 @@ export function CourseOutline({ course, activeLessonId, revision, activityRevisi
       <CourseProgress course={course} />
       <StudyActivity key={id} courseId={id} revision={activityRevision} />
       <StudySchedule key={`schedule:${id}`} course={course} />
-      {hasCaptions && <CoursePlacement key={`placement:${id}`} courseId={id} revision={revision} />}
+      <CoursePlacement key={`placement:${id}`} courseId={id} revision={revision} />
       {entries === null && (
         <p className="outline-unavailable">Outline unavailable. <Button variant="ghost" onClick={() => setRetry((value) => value + 1)}>Retry outline</Button></p>
       )}

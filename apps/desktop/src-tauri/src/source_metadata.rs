@@ -6,7 +6,10 @@ use url::Url;
 
 use crate::{library::youtube_video_id, transcript::MAX_TIMESTAMP_MS};
 
-const PROJECT_REF: Option<&str> = option_env!("COUSREDETECTIVE_METADATA_PROJECT_REF");
+const PROJECT_REF: Option<&str> = match option_env!("COUSREDETECTIVE_METADATA_PROJECT_REF") {
+    Some(reference) => Some(reference),
+    None => option_env!("COUSREDETECTIVE_SUPABASE_PROJECT_REF"),
+};
 const MAX_RESPONSE_BYTES: usize = 4 * 1024;
 const MAX_LABEL_CHARS: usize = 240;
 static CLIENT: OnceLock<Option<Client>> = OnceLock::new();

@@ -186,15 +186,19 @@ pub async fn import_sync_layout(
         let path = file
             .into_path()
             .map_err(|_| "Choose a local sync layout file.")?;
-        let mut data = Vec::new();
-        File::open(path)
-            .map_err(|_| "Could not open the sync layout.")?
-            .take(MAX_SYNC_LAYOUT_BYTES as u64 + 1)
-            .read_to_end(&mut data)
-            .map_err(|_| "Could not read the sync layout.")?;
-        library.import_sync_layout(&data).map(Some)
+        import_sync_layout_file(&library, &path).map(Some)
     })
     .await
+}
+
+fn import_sync_layout_file(library: &Library, path: &Path) -> Result<CourseDetail, LibraryError> {
+    let mut data = Vec::new();
+    File::open(path)
+        .map_err(|_| "Could not open the sync layout.")?
+        .take(MAX_SYNC_LAYOUT_BYTES as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(|_| "Could not read the sync layout.")?;
+    library.import_sync_layout(&data)
 }
 
 fn save_course_file(
@@ -483,6 +487,11 @@ pub(crate) async fn on_database<T: Send + 'static>(
 
 #[cfg(test)]
 mod tests {
+    use super::{
+        import_sync_layout_file, write_course_export, CourseExportFormat, File, Library,
+        MAX_SYNC_LAYOUT_BYTES,
+    };
+
     #[test]
     fn course_export_preserves_existing_files() {
         let dir = tempfile::tempdir().unwrap();
@@ -491,5 +500,78 @@ mod tests {
         assert!(super::write_course_export(&path, b"replacement").is_err());
         assert_eq!(std::fs::read(path).unwrap(), b"# Saved course");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn course_export_files_round_trip_only_the_sync_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = Library::initialize(dir.path().join("source.sqlite3")).unwrap();
+        let target = Library::initialize(dir.path().join("target.sqlite3")).unwrap();
+        let course = source
+            .create_course(
+                serde_json::from_value(serde_json::json!({
+                    "title": "Launch poll", "creator": "NASA", "youtubeUrl": "https://youtu.be/KKuYKc4x5xc",
+                    "chapters": [{ "title": "Launch window", "startSeconds": 5, "endSeconds": 55 }]
+                }))
+                .unwrap(),
+                None,
+            )
+            .unwrap();
+        let course_id = &course.summary.id;
+        let lesson_id = &course.lessons[0].id;
+        let note =
+            serde_json::to_value(source.create_lesson_note(course_id, lesson_id).unwrap()).unwrap();
+        source
+            .save_lesson_note(
+                course_id,
+                lesson_id,
+                note["id"].as_str().unwrap(),
+                "Local launch note",
+                Some(9.0),
+            )
+            .unwrap();
+        source
+            .set_lesson_completed(course_id, lesson_id, true)
+            .unwrap();
+
+        let markdown_path = dir.path().join("course.md");
+        let json_path = dir.path().join("course.json");
+        let layout_path = dir.path().join("layout.json");
+        for (path, format) in [
+            (&markdown_path, CourseExportFormat::Markdown),
+            (&json_path, CourseExportFormat::Json),
+        ] {
+            let export = source.export_course(course_id, format).unwrap();
+            write_course_export(path, export.as_bytes()).unwrap();
+            assert!(std::fs::read_to_string(path)
+                .unwrap()
+                .contains("Local launch note"));
+            assert!(import_sync_layout_file(&target, path).is_err());
+        }
+        assert!(target.list_courses().unwrap().is_empty());
+
+        let layout = source.export_sync_layout(course_id).unwrap();
+        write_course_export(&layout_path, layout.as_bytes()).unwrap();
+        let imported = import_sync_layout_file(&target, &layout_path).unwrap();
+        assert_eq!(&imported.summary.id, course_id);
+        assert_eq!(&imported.lessons[0].id, lesson_id);
+        let imported = serde_json::to_value(imported).unwrap();
+        assert_eq!(imported["lessons"][0]["startSeconds"], 5.0);
+        assert_eq!(imported["lessons"][0]["endSeconds"], 55.0);
+        assert_eq!(imported["lessons"][0]["completed"], false);
+        assert!(!std::fs::read_to_string(&layout_path)
+            .unwrap()
+            .contains("Local launch note"));
+
+        let oversized_path = dir.path().join("oversized.json");
+        let oversized = File::create(&oversized_path).unwrap();
+        oversized.set_len(MAX_SYNC_LAYOUT_BYTES as u64 + 2).unwrap();
+        assert_eq!(
+            import_sync_layout_file(&target, &oversized_path)
+                .unwrap_err()
+                .to_string(),
+            "This course layout exceeds the 1 MiB transfer limit."
+        );
+        assert_eq!(target.list_courses().unwrap().len(), 1);
     }
 }

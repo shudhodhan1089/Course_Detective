@@ -219,6 +219,11 @@ mod tests {
 
     #[test]
     fn video_evidence_reopens_and_supports_drafts_and_offline_quiz_grading() {
+        check_video_study(false);
+        check_video_study(true);
+    }
+
+    fn check_video_study(attach_captions: bool) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.sqlite3");
         let library = Library::initialize(path.clone()).unwrap();
@@ -278,27 +283,33 @@ mod tests {
             )
             .unwrap();
         assert!(checkpoint.video_evidence);
+        assert!(reopened
+            .placement_quiz(course_id, lesson_id)
+            .unwrap()
+            .is_none());
 
         // Importing a caption file later does not replace this job's pinned evidence.
-        let mut captions = tempfile::tempfile().unwrap();
-        captions
-            .write_all(b"1\n00:00:06,000 --> 00:00:08,000\nCaption text.\n")
-            .unwrap();
-        captions.rewind().unwrap();
-        reopened
-            .attach_course_captions(
-                course_id,
-                CaptionFile {
-                    file: captions,
-                    format: Format::Srt,
-                },
-            )
-            .unwrap();
-        assert!(reopened
-            .preferred_generation_input(course_id, lesson_id)
-            .unwrap()
-            .get("evidenceOrigin")
-            .is_none());
+        if attach_captions {
+            let mut captions = tempfile::tempfile().unwrap();
+            captions
+                .write_all(b"1\n00:00:06,000 --> 00:00:08,000\nCaption text.\n")
+                .unwrap();
+            captions.rewind().unwrap();
+            reopened
+                .attach_course_captions(
+                    course_id,
+                    CaptionFile {
+                        file: captions,
+                        format: Format::Srt,
+                    },
+                )
+                .unwrap();
+            assert!(reopened
+                .preferred_generation_input(course_id, lesson_id)
+                .unwrap()
+                .get("evidenceOrigin")
+                .is_none());
+        }
         let questions: Vec<_> = ids.iter().enumerate().map(|(i, id)| json!({
             "prompt": format!("Question {}", i + 1), "options": ["A", "B", "C", "D"],
             "correctIndex": 0, "explanation": "Source evidence supports it.", "evidenceIds": [id],
@@ -330,7 +341,7 @@ mod tests {
                 &snapshot,
             )
             .unwrap();
-        let offline = Library::initialize(path).unwrap();
+        let offline = Library::initialize(path.clone()).unwrap();
         assert_eq!(
             offline
                 .latest_generation_draft(course_id, lesson_id)
@@ -360,6 +371,36 @@ mod tests {
             )
             .unwrap();
         assert_eq!(serde_json::to_value(grade).unwrap()["correct"], 2);
+        let placement = serde_json::to_value(
+            offline
+                .placement_quiz(course_id, lesson_id)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(placement["questions"], quiz["questions"]);
+        assert_eq!(placement["quizId"], quiz["quizId"]);
+        let placement_id = placement["quizId"].as_str().unwrap();
+        let repetition = offline
+            .grade_placement_quiz(course_id, lesson_id, placement_id, &[0, 1, 0])
+            .unwrap();
+        assert_eq!(serde_json::to_value(repetition).unwrap()["mastered"], false);
+        offline
+            .grade_placement_quiz(course_id, lesson_id, placement_id, &[0, 0, 0])
+            .unwrap();
+        let reopened = Library::initialize(path).unwrap();
+        let placements =
+            serde_json::to_value(reopened.course_placement(course_id).unwrap()).unwrap();
+        assert_eq!(placements[0]["available"], true);
+        assert_eq!(
+            placements[0]["result"],
+            json!({"correct":3,"total":3,"mastered":true})
+        );
+        assert!(!reopened.get_course(course_id).unwrap().lessons[0].completed);
+        let stored_quiz =
+            serde_json::to_value(reopened.lesson_quiz(course_id, lesson_id).unwrap().unwrap())
+                .unwrap();
+        assert_eq!(stored_quiz["lastGrade"]["correct"], 2);
         let export = offline
             .export_course(
                 course_id,

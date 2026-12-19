@@ -153,6 +153,7 @@ $report = [ordered]@{
     appLaunch = 'not_requested'
     desktopInteractions = 'not_run'
     hostedChecks = 'not_run'
+    installedAppAcceptanceGuide = 'docs/installed-app-acceptance.md'
     hostedAcceptanceGuide = 'docs/macos-phase-3-4-acceptance.md'
 }
 Start-Transcript -LiteralPath $logFile | Out-Null
@@ -246,7 +247,7 @@ try {
     }
 
     if ($FinalProduct) {
-        Write-Host 'For the installed Windows app checklist, see README.md under One-command Windows verification.'
+        Write-Host "For the final installed Windows app checklist, see $($report.installedAppAcceptanceGuide)."
         Write-Host "For hosted Phase 3 and 4 acceptance, see $($report.hostedAcceptanceGuide)."
     }
 
@@ -278,7 +279,7 @@ try {
             throw "The desktop app exited during startup (exit code $($appProcess.ExitCode))."
         }
         $report.appLaunch = 'passed'
-        Write-Host 'The desktop app is running. The README has an optional interactive feature check.'
+        Write-Host "The desktop app is running. For interactive checks, see $($report.installedAppAcceptanceGuide)."
     }
     $report.stage = 'complete'
     $report.result = 'PASS'

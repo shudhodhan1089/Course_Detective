@@ -28,7 +28,7 @@ The automatic splitter accepts a user-entered duration in any build. To enable a
 npx supabase functions deploy source-metadata --use-api
 ```
 
-Set `COUSREDETECTIVE_METADATA_PROJECT_REF` in the packaging environment to the public 20-character Supabase project reference, then run the normal desktop build. Test with a public recorded YouTube video, then disconnect and retry with manual duration. The endpoint reads only title, creator, and duration. The app displays the YouTube response transiently and saves the learner's course fields and approved chapter timestamps.
+Managed builds use their packaged Supabase project for duration lookup. Set `COUSREDETECTIVE_METADATA_PROJECT_REF` only when a build needs a different metadata project or a standalone metadata preview. To verify, paste a public recorded YouTube link in **New course → Split by duration** and compare the filled duration with YouTube. Disconnect and verify manual entry still works. The endpoint reads title, creator, and duration, and the app saves the learner's course fields and approved chapter timestamps.
 
 ## Job API
 
@@ -93,7 +93,7 @@ npx supabase functions deploy sync --use-api
 
 ### Verify account retention
 
-The account function reads activity without extending it. **Keep cloud account active** explicitly renews the deadline for an account still active. At 30 days, cloud operations are denied as soon as the server handles a request. An hourly database job removes expired or deletion-requested accounts. Only enrolled app accounts are included. The worker cannot run during a Supabase project pause. Use the dashboard's **Cron → Runs** to confirm a successful invocation after activating the schedule. [Supabase Cron quickstart](https://supabase.com/docs/guides/cron/quickstart)
+The account function reads activity without extending it. **Keep cloud account active** explicitly renews the deadline for an account still active. At 30 days, cloud operations are denied as soon as the server handles a request. An hourly database job removes expired or deletion-requested accounts. Only enrolled app accounts are included. The worker cannot run during a Supabase project pause. The Free test project already has the hourly job enabled at the top of each UTC hour. On a new project, enable `pg_cron` and check **Cron → Jobs** before registering the job below. Check **Cron → Runs** for execution history. [Supabase Cron quickstart](https://supabase.com/docs/guides/cron/quickstart)
 
 ```sql
 select cron.schedule(
@@ -103,13 +103,15 @@ select cron.schedule(
 );
 ```
 
-Test **Delete cloud account** with a disposable identity. Confirm that the request signs it out, the hourly job removes the Auth identity, and the app still opens its saved course offline. The local PostgreSQL suite covers the 25-day warning and 30-day access boundary as well as cleanup retries. Hosted scheduling and Auth cleanup on a Free project still need live verification.
+The hosted Free test verified the 25-day warning and 30-day access cutoff. A guarded disposable-account run through Cron removed the Auth identity and private rows. Sign-in and the pre-expiry token were rejected after deletion. The separate installed-app check uses **Delete cloud account** on a disposable identity to confirm the app signs out and its saved course remains readable offline. [macOS acceptance checklist](../docs/macos-phase-3-4-acceptance.md#4-phase-4-expiry-cleanup-and-restore)
 
 ### Verify cloud sync
 
 Apply the sync records migration on the Free test project before deploying the function. Use a disposable account. Sign in to the first local library, add a test note and mark a chapter complete, then explicitly enable **Cloud sync**. Export a **Sync layout** and import it into a second installation with the same account. Run sync there and confirm that the chapter has the note and its saved completion.
 
 While both installations are offline, edit the same note on both and reconnect them in order. Run sync on each and verify that both edits remain as separate notes. Repeat with a note deleted on one device and edited offline on the other. Confirm that the removed note ID stays deleted. For account recovery, sign in to a new disposable identity after the first is purged and enable sync explicitly from the device that still has the local material.
+
+The Free test project passed the hosted sync and restore trial with two isolated desktop libraries and disposable accounts. A clean receiver under the replacement account received notes and completion after explicit upload from the retained library. See the [macOS acceptance checklist](../docs/macos-phase-3-4-acceptance.md#3-phase-4-sync-across-two-local-libraries) for the installed-app workflow.
 
 ## Enable live generation
 

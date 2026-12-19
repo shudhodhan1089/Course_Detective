@@ -20,9 +20,21 @@ The next Edge Function version accepts bounded context from contiguous neighbori
 
 Quiz-capable clients request a quiz as part of the same Gemini draft call. The quota estimate includes the quiz prompt, old checkpoints keep the original request format, and the Edge Function checks every citation against the target chapter. Attempts are graded and stored locally. The quiz path passed fixture tests and still needs the hosted Free check. [Hosted quiz check](../supabase/README.md#verify-a-generated-quiz)
 
-Tutor calls share the existing Free Gemini quota ledger with generation. They have an additional daily allowance per learner and recheck the account and lease before returning validated citations. The newer account function has a read-only activity status, an explicit renewal action and a confirmed deletion route. The cleanup worker marks the account as expired and retries dependent deletion under the profile lock. It preserves anonymous quota reservations through Auth deletion. Disposable database tests cover warning, expiry, late writes and retries. The hourly job still needs live Free verification before closing the retention gate. [Hosted retention check](../supabase/README.md#verify-account-retention)
+Tutor calls share the existing Free Gemini quota ledger with generation. They have an additional daily allowance per learner and recheck the account and lease before returning validated citations. The account function has a read-only activity status, an explicit renewal action and a confirmed deletion route. The cleanup worker marks the account as expired and retries dependent deletion under the profile lock. It preserves anonymous quota reservations through Auth deletion. Disposable database tests cover warning, expiry, late writes and retries. See [[Free cloud and account retention#Hosted scheduled cleanup|hosted results]].
 
 The sync endpoint authenticates every request and binds mutations to the current profile epoch. Notes, progress, tombstones and idempotency receipts count toward the same storage ceiling as generation. The retention worker removes them with the expired account. A new identity can receive saved local notes and progress only after the learner explicitly enables upload. [Hosted sync check](../supabase/README.md#verify-cloud-sync)
+
+## Hosted scheduled cleanup
+
+Supabase Free showed the 25-day warning and blocked private sync and generation reads at 30 days. A scoped Cron run at 15:50 UTC on December 19 succeeded. It removed the disposable Auth identity, profile, queued generation job, sync account, note, completion record and both sync receipts. Password sign-in and the old token were rejected afterward. The temporary job was removed.
+
+With operator approval, registered `cousredetective-account-retention` at `0 * * * *` UTC. Supabase recorded the permanent job’s first run as `succeeded` at 16:00 UTC on December 19. The earlier 15:50 run verified actual disposable account deletion. These checks spent no Gemini quota. [Hosted retention check](../supabase/README.md#verify-account-retention)
+
+## Hosted sync and restore
+
+The hosted account function initially rejected the desktop’s empty sync enrollment POST. The Edge gateway exposed an empty stream and the handler treated it as a payload. The deployed Free test fix accepts empty streams and rejects actual bytes with JWT verification active.
+
+Two isolated native app states on one Mac synchronized a timestamped note and chapter completion against Supabase Free. Concurrent edits produced two separate notes, and a deletion preserved a stale edit under a new local ID without restoring the deleted record. Aging the first disposable account blocked private sync. The worker removed the identity and private data. The original local library retained two notes and its completed chapter after reopening. A clean library under a separate account stayed empty until the learner explicitly authorized upload from the retained library. It then received both notes and completion. The native explicit deletion command signed out the second account and preserved local data. Both cloud fixtures were removed. This used the real native commands and backend in an automated harness on one Mac. [Hosted sync steps](../supabase/README.md#verify-cloud-sync)
 
 ## Link-only AI acceptance
 

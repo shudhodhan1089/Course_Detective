@@ -235,24 +235,30 @@ mod tests {
     }
 
     #[test]
-    fn streams_one_hundred_hour_transcript_with_no_duration_cap() {
-        let mut contents = String::from("WEBVTT\n\n");
-        for hour in 0..100 {
-            contents.push_str(&format!(
-                "{hour:02}:00:00.000 --> {hour:02}:59:59.999\nTopic\n\n"
-            ));
+    fn streams_release_transcript_lengths_and_accepts_cues_beyond_one_hundred_hours() {
+        for total_minutes in [10, 120, 600, 6_001] {
+            let time = |minutes: i64| format!("{:02}:{:02}:00.000", minutes / 60, minutes % 60);
+            let mut contents = String::from("WEBVTT\n\n");
+            for minute in 0..total_minutes {
+                contents.push_str(&format!(
+                    "{} --> {}\nTopic\n\n",
+                    time(minute),
+                    time(minute + 1)
+                ));
+            }
+            let mut count = 0;
+            parse(
+                BufReader::with_capacity(8, Cursor::new(contents)),
+                Format::Vtt,
+                |cue| {
+                    assert_eq!(cue.start_ms, count * 60_000);
+                    count += 1;
+                    assert_eq!(cue.end_ms, count * 60_000);
+                    Ok::<(), String>(())
+                },
+            )
+            .unwrap();
+            assert_eq!(count, total_minutes);
         }
-        contents.push_str("100:00:00.000 --> 100:00:01.000\nEnd\n");
-        let mut end = 0;
-        parse(
-            BufReader::with_capacity(8, Cursor::new(contents)),
-            Format::Vtt,
-            |cue| {
-                end = cue.end_ms;
-                Ok::<(), String>(())
-            },
-        )
-        .unwrap();
-        assert_eq!(end, 360_001_000);
     }
 }

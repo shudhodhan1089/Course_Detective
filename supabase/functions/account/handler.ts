@@ -13,6 +13,24 @@ function reply(body: unknown, status = 200): Response {
   });
 }
 
+async function hasPayload(request: Request): Promise<boolean> {
+  if (!request.body) return false;
+  const reader = request.body.getReader();
+  try {
+    // The Edge gateway can forward a bodyless request as an empty stream.
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return false;
+      if (value.byteLength > 0) return true;
+    }
+  } catch {
+    return true;
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
 export function accountHandler(deps: AccountDependencies) {
   return async (request: Request): Promise<Response> => {
     const path = new URL(request.url).pathname;
@@ -32,7 +50,7 @@ export function accountHandler(deps: AccountDependencies) {
     if (!token || token.length > 8192) {
       return reply({ error: { code: "AUTH_REQUIRED" } }, 401);
     }
-    if (request.body) {
+    if (await hasPayload(request)) {
       return reply({ error: { code: "VALIDATION_FAILED" } }, 400);
     }
 

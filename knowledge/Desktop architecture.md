@@ -36,11 +36,17 @@ SQLite v6 saves evidence-linked quizzes and attempts by course and chapter. The 
 
 Phase 4 starts with local Markdown and versioned JSON exports. The native save dialog selects the destination. The app reads one course in a SQLite transaction and writes the destination atomically without replacing an existing file. The Markdown includes numbered Obsidian links to chapter headings. Exports include saved study material and source timestamps.
 
+The native file round-trip test writes all three export formats to disk. Only the sync layout imports into a second SQLite library, where it preserves course and chapter IDs and timing. Study notes stay in the Markdown and course JSON exports. The desktop UI fixture covers menu routing and cancellation. [Native picker checklist](../docs/macos-phase-3-4-acceptance.md#6-offline-export-and-sync-layout-file-pickers)
+
 SQLite v7 indexes caption text with FTS5. The tutor retrieves and clips up to eight matches inside the selected chapter after explicit consent, then validates returned IDs against those cues. The native response carries the local caption text and timestamps for playback. Tutor questions and responses stay in memory. The Windows verifier discovers new tests and writes its automated outcome to `summary.json` beside the transcript.
 
 The offline study scheduler uses chapter completion and current local weekdays to forecast sessions. It stores settings per course and apportions remaining video duration, reading time and review time across the learner's daily budget. Partial playback and actual time spent are outside this calculation.
 
 SQLite v8–v10 adds placement results, ordered course roadmaps with prerequisites, and active study sessions. Placement mastery is independent of completion. Study activity records elapsed foreground interaction time and pauses after one idle minute. It excludes playback in the separate window.
+
+Placement is available from the course outline for captioned and link-only chapters with saved quiz questions. It uses the same evidence validation and deterministic grading as the lesson quiz, with a separate placement result per quiz. No cloud calls are needed to open, grade or retake placement.
+
+The operator confirmed that placement worked in the installed Mac app with the uncaptioned NASA course and that the score survived an offline restart.
 
 SQLite v11 captures opted-in notes and chapter completion with an outbox. A request keeps the same mutation ID and body until acknowledged, and downloaded pages commit with their cursor. Sync layouts preserve course and chapter UUIDs so downloaded records can apply on a second device. Layout import is additive and rejects conflicting IDs.
 

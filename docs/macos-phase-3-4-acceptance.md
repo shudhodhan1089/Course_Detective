@@ -26,7 +26,7 @@ npx supabase functions deploy sync --use-api
 
 ## 2. Phase 3 generation, quizzes and tutor
 
-1. Create a fresh course with the [official Sintel video](https://www.youtube.com/watch?v=eRsGyueVLvQ) and its [creator-published English SRT](https://media.xiph.org/sintel/subtitles/sintel_en.srt). Use **Enter times** with two adjacent chapters, **2:01–2:36** and **2:36–4:31**. Enter `Blender Foundation` as the creator. [Subtitle license](https://media.xiph.org/sintel/subtitles/README.txt)
+1. Create a fresh course with the [official Sintel video](https://www.youtube.com/watch?v=eRsGyueVLvQ) and its [English SRT from the Xiph mirror](https://ftp.lysator.liu.se/pub/xiph/media/sintel/subtitles/sintel_en.srt). Use **Enter times** with two adjacent chapters, **1:47–2:14** and **2:14–4:28.500**. Enter `Blender Foundation` as the creator. [Subtitle license](https://ftp.lysator.liu.se/pub/xiph/media/sintel/subtitles/README.txt)
 2. Open chapter 1 and expand **Cloud lesson draft → Generate course drafts**. Confirm consent and select **Generate remaining drafts**. If you catch the run in progress, select **Pause after this chapter**, reopen the course and use **Resume course generation**. Expect **2 of 2 chapter drafts ready** and citations within each chapter's bounds.
 3. In chapter 1, open **Lesson quiz**, answer every question and select **Check answers**. Open a citation and verify its caption. Open **Lesson tutor**, ask what the traveler is searching for, confirm consent and submit. Expect a caption-backed answer identifying a dragon. If a generated draft contains no quiz, record the result and check the source excerpt and logs before spending more quota. If quota pauses a job, wait until its displayed retry time and resume that same job.
 4. Disconnect Wi-Fi, quit and reopen the course. Confirm the draft, score and cited caption text are still visible, and any new tutor request is unavailable. Try **Placement test** on the chapter and confirm it leaves completion status intact. Add a notes bookmark, review a flashcard, and open **Study schedule** to verify the saved plan updates as you complete a chapter.
@@ -54,7 +54,7 @@ returning user_id, last_active_at;
 ```
 
 2. Run the same statement with `interval '720 hours'`. Reopen the course. Expect expired cloud access while its local notes, drafts and progress remain available. If a cleanup run already removed the Auth identity, the old sign-in should fail.
-3. Enable **Cron** under Supabase **Integrations** if needed and use the SQL below to register hourly cleanup. If the job already exists, check its configuration and runs in the dashboard. Confirm a successful run and verify that Learner A has disappeared from **Authentication → Users**. To check the worker immediately in the dedicated project, run `select public.run_account_retention(100);` once. This processes eligible accounts in that test project. Check the scheduled job separately in **Cron → Runs**. [Supabase Cron quickstart](https://supabase.com/docs/guides/cron/quickstart)
+3. The Free test project already has the hourly job enabled. Check **Cron → Runs** after the next UTC hour and verify that Learner A has disappeared from **Authentication → Users**. The SQL below registers the job when setting up a new test project after enabling **Cron** under **Integrations**. [Supabase Cron quickstart](https://supabase.com/docs/guides/cron/quickstart)
 
 ```sql
 select cron.schedule(
@@ -78,6 +78,18 @@ The Free test backend is already deployed for the two approved preview accounts.
 5. In the draft, expand an **AI-derived video evidence** entry and select **Replay evidence**. Compare the weather chance near `0:09` and the mission manager's go near `0:47` when the generated draft cites those lines. Gemini can choose different evidence and questions between runs.
 6. Open **Lesson quiz**, answer every question and select **Check answers**. Confirm a score and explanations appear. Turn off Wi-Fi, quit and reopen the app, then open the chapter again. Confirm the draft and last score are still visible. Select **Try again**, answer the quiz and check the new score offline.
 
+### Link-only placement
+
+1. Open the latest test build with Wi-Fi off. Reopen the existing NASA course with its saved quiz.
+2. In **Course outline**, expand **Placement test**, choose **Launch poll**, and select **Start placement test**. Answer all questions and select **Save result**. A perfect score shows **Mastered**. A lower score shows **Review recommended**.
+3. Select **Done**, then quit and reopen the app. Verify the score and **Retake placement test** are available offline. Check that the chapter's completion status and its last **Lesson quiz** score are still the same.
+
+## 6. Offline export and sync-layout file pickers
+
+1. With Wi-Fi off, open the saved NASA course. Choose **Export course → Markdown** and cancel once. Open it again and save to a new filename. Export **JSON** and **Sync layout** to two different filenames in the same folder.
+2. Open the Markdown in Obsidian or a text editor. Verify that it lists the chapter and its timestamps. Verify that the course JSON contains the chapter and any saved study material. The sync layout JSON should contain the chapter title and its start and end time, along with the stable course and chapter IDs.
+3. Go to **Library → Import sync layout**. Cancel once and confirm the library stays open. Open it again and select the sync layout JSON. The app should reopen the same course with the same chapter timing and existing progress, and the library should still contain one copy of the course. This confirms the local file picker and repeated import. The separate two-library checklist covers cloud sync and restore.
+
 ## Record the outcome
 
-Record each result as **Pass**, **Fail**, or **Pending** for two-chapter generation, quiz, tutor, offline reopen, export, two-device sync, note conflict, tombstone, expiry warning, expiry block, scheduled cleanup and restore. For the NASA preview, record analysis, draft, replay and offline quiz separately. Include the app build and any displayed error message or retry time. Keep passwords and API keys out of screenshots and logs.
+Record each result as **Pass**, **Fail**, or **Pending** for two-chapter generation, quiz, tutor, offline reopen, export, two-device sync, note conflict, tombstone, expiry warning, expiry block, scheduled cleanup and restore. For the NASA preview, record analysis, draft, replay, offline quiz and offline placement separately. Include the app build and any displayed error message or retry time. Keep passwords and API keys out of screenshots and logs.

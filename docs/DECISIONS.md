@@ -224,3 +224,51 @@ Deployed the JWT-verified `generation` function to the existing Free test projec
 Saved the live response in a temporary native SQLite library with no caption cues. The draft had two sections and eight in-window citations. The weather and mission manager references covered the previously confirmed 0:09 and 0:47 moments. The launch broadcast supported all three quiz answers. Reopened the library with no cloud calls and verified 3/3 and 2/3 on separate attempts. The desktop interface fixture passed analysis, draft, replay controls and offline grading. Built and verified the ad-hoc-signed managed macOS arm64 app. Interactive macOS playback and placement acceptance are pending. [Launch broadcast transcript](https://www.techbriefs.com/component/content/article/37333-watch-live-the-mars-2020-perseverance-launch) · [macOS checklist](macos-phase-3-4-acceptance.md#5-link-only-draft-and-quiz-on-macos)
 
 The test checked access before and after temporary enrollment. Restored and verified the two-account allowlist, removed the disposable identity and test helper, and confirmed Auth, profile, generation-job and per-user tutor rows were gone.
+
+## Link-only placement
+
+The operator verified the NASA draft, replay and offline quiz in the installed macOS app. The course outline hid placement behind a captions check even though native placement already validates saved video-derived quizzes. Removed that check and kept the existing course outline placement control, grading and storage. Placement uses saved questions offline with zero additional Gemini calls and keeps mastery separate from chapter completion and regular quiz attempts.
+
+All 63 Rust tests passed, including placement from video-derived questions before and after caption attachment. Desktop interface fixtures covered the link-only empty state, refresh after draft generation, offline scoring and the captioned placement flow. The operator later confirmed that placement worked offline on macOS and that its score persisted after reopening. [macOS placement steps](macos-phase-3-4-acceptance.md#link-only-placement)
+
+## Offline export and sync-layout verification
+
+Added a test that exercises the native file writing and bounded file reading paths with two disposable SQLite libraries. Markdown and course JSON retained the test note, and the sync layout preserved course ID, chapter ID and timing. Oversized files and ordinary course exports were rejected without importing extra courses. The offline desktop fixture verified export and import routing, cancellation and invalid-file feedback. The macOS execution session lacked interactive GUI access, so confirmation of the actual native dialogs remains open on macOS and Windows. The Windows verifier picks up the Rust test through its existing full-suite command. [Native picker checklist](macos-phase-3-4-acceptance.md#6-offline-export-and-sync-layout-file-pickers)
+
+All 64 Rust tests, formatting, Clippy, frontend type checking and the rebuilt macOS arm64 test bundle passed. The bundle passed ad-hoc signature verification.
+
+The operator then passed Markdown, JSON and sync-layout exports and offline layout import in the installed macOS app. The Windows native-dialog check remains part of final installer acceptance.
+
+## Hosted hourly account cleanup
+
+The Free test project had the retention worker installed and `pg_cron` disabled. Enabled the built-in extension and used one confirmed disposable Auth identity. Seeded a queued draft, a synced note and chapter completion through the existing app endpoints. The hosted API reported the warning after 25 days of simulated inactivity and denied private sync and draft reads at 30 days. A bodyless activity POST from the initial harness returned HTTP 400. The smoke test enrolled the same fixture with draft queueing and verified its retention state through the account status route.
+
+An actual Cron run at 15:50 UTC deleted the disposable identity. Its temporary SQL guard refused to run in the presence of any other due profile and asserted exactly one successful deletion. Verified the identity, profile, draft, sync account, two records and two receipts were removed. Password sign-in and the old JWT were rejected. The temporary Cron job was removed. All local PostgreSQL regression suites passed.
+
+After the disposable run passed, activated the operator-approved permanent schedule at `0 * * * *` UTC and verified its active state, worker and database privileges. The first normal tick is separate from the completed disposable run. No Gemini request was made. Hosted two-library restore and the installed-app explicit deletion flow remain separate checks. [Supabase Cron run history](https://supabase.com/docs/guides/cron)
+
+### First permanent run and sync enrollment fix
+
+Supabase recorded the first permanent `cousredetective-account-retention` run as `succeeded` at 16:00 UTC on December 19. The job still uses `0 * * * *`. [Supabase Cron run history](https://supabase.com/docs/guides/cron)
+
+The native sync smoke test reproduced HTTP 400 on the bodyless account enrollment POST. The hosted Edge gateway presented an empty stream, and the account handler treated its presence as a supplied payload. Updated the handler to accept empty streams and reject any actual bytes. The regression fixture covers an empty enrollment and deletion request and rejects a nonempty payload even when its length header claims zero. With operator approval, deployed the one-file change to the Free test project using the existing account bundle dependencies. The function remained JWT-verified. All 65 Node tests and Deno checks passed.
+
+### Hosted two-library sync and restore
+
+Ran the actual native sign-in and sync commands with two isolated app states and SQLite databases on the Mac. Verified sync opt-in, note and completion transfer, offline edit conflict copies, and deletion with a stale local edit saved under a new ID. The first disposable account was aged to 30 days. Sync returned HTTP 403 and the local note and progress records stayed readable after reopening. A guarded execution of the same retention worker purged the first account and its private cloud rows. Its old password could no longer sign in.
+
+The replacement account initially had no restored data in its clean receiver library. Explicitly enabling upload from the surviving source library restored two notes with their timestamps and the completed chapter. The native delete command then signed out the replacement account and preserved its local data. The guarded worker removed the replacement account and verified both disposable identities and all their sync rows were gone. Native regression tests and the local PostgreSQL suites passed. The trial used the native application methods with an automated runtime, independently of installed GUI or Windows acceptance. No Gemini requests were made.
+
+## Phase 4 duration lookup and Phase 5 release verification
+
+Deployed `source-metadata` on the Supabase Free test project. Its only input is a validated public YouTube video ID. Verified invalid-ID rejection and the disabled response while the server-side key is absent. Managed desktop builds now default to their packaged project for lookup. The actual macOS Rust command returned the expected manual fallback. The browser fixture covered duration suggestions, a changed link, edited chapter boundaries and offline creation. Live automatic duration remains gated on the restricted YouTube Data API key. [Metadata setup](../supabase/README.md#optional-youtube-duration-lookup)
+
+Verified the Free Gemini configuration and used one disposable account for two captioned Sintel drafts with neighboring context. Both jobs were ready on their first attempt and each returned three questions with in-chapter citations. Verified active-job recovery and cancellation. The first tutor question used a chapter that lacked its answer. Retested with the second chapter and confirmed the tutor identified a dragon and cited its chapter. The test account and its drafts were deleted. No paid capacity was used. [Sintel license](https://durian.blender.org/about/)
+
+All 65 Node tests, 64 Rust tests, Clippy, formatting and frontend type checks passed. Added native transcript coverage for the 10-minute, two-hour and ten-hour cases while retaining the check beyond 100 hours. Desktop fixtures passed keyboard navigation, visible focus, Forest theme persistence and reduced motion. Built the managed Apple silicon `0.1.0` release preview and verified its local signature, archive and SHA-256. The bundle contained no video, audio or AI model files. The installed-app checklist is linked from the final Windows verifier. Native interactive performance, public signup email and Windows runtime verification remain release gates. [Installed-app acceptance](installed-app-acceptance.md)
+
+The Apple silicon verification ran on macOS 27.3 with 16 GB of RAM. The session lacked an interactive GUI, so the recorded accessibility results are from the desktop frontend fixture. The official Intel Rust download stalled, and the ranged retry timed out. Retained the original partial download for a later universal build. The hosted config preview did not establish custom SMTP status, and no external signup email was sent. The final read-back still showed that the restricted YouTube key was absent.
+
+### Live duration lookup passed
+
+After the operator saved the restricted YouTube key, the deployed Free function returned HTTP 200 for NASA's Mars 2020 launch-poll clip with a 56-second duration and the original creator. The actual managed macOS lookup command returned the same duration. The desktop form fixture used that live response to fill `0:56` and save four 14-second chapters without a caption file. Verified the existing release bundle's signature. Confirmation in the installed app window remains open. No Gemini requests were made. [NASA test video](https://www.youtube.com/watch?v=KKuYKc4x5xc)

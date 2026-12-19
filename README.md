@@ -71,9 +71,7 @@ The first run can take several minutes. The verifier reuses installed tools and 
 - Add `-IncludePlaybackProbe` to also build and run the Phase 0 WebView2 probe. Click **Play test segment** and close the probe after `SEGMENT_PASS`. With `-NoLaunch`, this option only builds the probe.
 - Each run writes `summary.json` and `verification.log` under `.tmp/windows-verification/`. Send the summary after a pass or the full log if a stage fails. Close any earlier verification build before rerunning. If a Microsoft installer requests a restart, restart Windows and run the same command again.
 
-In the installed app, create a course from a YouTube link and test an edited duration split. Import authorized captions and check caption reading, seek and pause, **Open YouTube**, progress after restarting, and offline access. Verify the course export and sync layout file pickers. The hosted acceptance checklist also covers cloud quiz generation, the tutor, two-device sync and account cleanup. [Playback fixture](directives/phase-0.md#playback) · [Hosted acceptance](supabase/README.md#deploy-on-a-supabase-free-test-project)
-
-For the macOS run before final Windows acceptance, follow the [Phase 3 and 4 hosted checklist](docs/macos-phase-3-4-acceptance.md).
+After installing the final package, run the shared checklist for keyboard navigation, automatic and offline duration entry, playback, exports, cloud study tools, and performance. Record installed-app results alongside the verifier summary. The same checklist covers the packaged macOS run. [Final installed-app acceptance](docs/installed-app-acceptance.md)
 
 To spot-check a quiz offline, grade a fresh quiz-capable draft, then disconnect and reopen the chapter. Confirm the score and caption references still appear. Choose **Export course → Markdown** while offline and open the file to check its chapters and saved study material.
 

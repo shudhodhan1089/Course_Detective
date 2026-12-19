@@ -28,13 +28,26 @@ test("activity is read-only on GET and deletion uses only the authenticated acco
       .status,
     200,
   );
+  assert.equal(
+    (await handle(
+      new Request(`${base}/activity`, {
+        method: "POST",
+        headers,
+        body: new Uint8Array(),
+      }),
+    )).status,
+    200,
+  );
   const deletion = await handle(
-    new Request(base, { method: "DELETE", headers }),
+    new Request(base, { method: "DELETE", headers, body: new Uint8Array() }),
   );
   assert.equal(deletion.status, 202);
   assert.equal(deletion.headers.get("cache-control"), "no-store");
   assert.deepEqual(await deletion.json(), { status: "deletion_pending" });
   assert.deepEqual(calls, [{ id: user, touch: false }, {
+    id: user,
+    touch: true,
+  }, {
     id: user,
     touch: true,
   }, { delete: user }]);
@@ -56,7 +69,7 @@ test("account routes reject anonymous and caller-supplied identities", async () 
     (await handle(
       new Request(base, {
         method: "DELETE",
-        headers,
+        headers: { ...headers, "content-length": "0" },
         body: JSON.stringify({ user }),
       }),
     )).status,
