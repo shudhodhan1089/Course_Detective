@@ -27,26 +27,55 @@ When creating a course, choose **Enter times** for manual chapters or **Plan fro
 
 The **Course outline** groups adjacent saved drafts with matching topic titles. It keeps chapters in playback order and shows any intervals between them. Expand **Lesson summary** to see the saved summary and section headings offline. The outline updates as you save each draft.
 
+Paste a YouTube link and choose **Split by duration** to preview 3, 4, 5, 6, 7, or 9 chapters. Enter the video's duration if the app cannot look it up. Enter a course title and creator, then edit chapter names or boundaries before saving. Each interior boundary is shared by two chapters, so they cover the entire video without gaps. If you later obtain authorized SRT or WebVTT captions, open the course and choose **Transcript → Import captions**. Existing chapter bounds, notes and progress are kept. For shorter chapters sized around caption evidence, use **Plan from captions** when creating a course.
+
+Open **Study schedule** in the course outline. Set study days, daily minutes, estimated playback speed and reading and revision time. The schedule works offline and updates from unfinished chapters and the current local date.
+
+**Study activity** tracks active time in the visible course workspace. The timer pauses when the app loses focus or after a minute without interaction. Playback in the separate player is outside this timer.
+
+The **Placement test** uses a chapter's saved quiz questions. A perfect score marks the chapter as mastered and preserves its completion status. **Roadmaps** group courses in study order and can require earlier courses before opening later ones.
+
+### Optional cloud sync
+
+Sign in and expand **Cloud sync**. Confirm consent to upload the local library's notes and chapter completion, then enable sync. Select **Sync now** after reconnecting or after editing on another device. **Pause sync on this device** stops transfers. To delete the remote copy, use the account deletion workflow.
+
+On a second device, choose **Library → Import sync layout** with the file from **Export course → Sync layout** on the first device. Sign in to the same account and sync. The layout carries the course and chapter IDs, titles, creator, video URL and timestamps. Notes and completion arrive through sync. Chapters, captions, drafts, quizzes and flashcards retain their local workflows. After cloud account expiry, sign in with a new account and explicitly enable sync to restore notes and completion from your local library.
+
+Open **Lesson notes** in any chapter to add private, autosaving Markdown notes. Enter an optional **Bookmark time** within the chapter and press Enter or leave the field to save it. **Replay bookmark** starts playback there when YouTube is reachable. Notes are stored in the app's local library and are available offline.
+
+Open **Flashcards** in a chapter to create, review or edit your own cards offline. Reveal the answer, then choose **Again** for another review in 10 minutes or **Remembered** to move through 1-, 3-, 7-, 14-, 30- and 60-day intervals. Editing the question or answer makes the card due again. Review times are saved on the device.
+
+With the updated Edge Function, new supported drafts can include three to five evidence-linked questions. Open **Lesson quiz**, select one answer per question, and choose **Check answers**. Scores, explanations and caption references are available offline. **Study activity** in the course outline shows saved quiz and flashcard activity.
+
+With the updated backend, open **Cloud lesson draft → Lesson tutor** to ask about a captioned chapter. Confirm consent for each question. The app looks up relevant captions locally and uses the Free Gemini quota to answer with timestamped references. The tutor is available online, and its answers clear when you leave the chapter. [Tutor verification](supabase/README.md#verify-the-lesson-tutor)
+
+Choose **Export course** in the workspace to save Markdown or JSON locally. Markdown includes Obsidian chapter links. Choose a new filename for each export.
+
 For a captioned course with multiple chapters, sign in under **Cloud lesson draft** and open **Generate course drafts**. Confirm permission to share its remaining captions, then start the run. The app saves one chapter at a time and pauses on quota limits or errors. Use **Pause after this chapter** to stop after the current request. Reopen the course, sign in to the same project and account, and choose **Resume course generation** to continue from the saved checkpoint.
 
 With the updated backend, new course draft jobs can use brief context from contiguous neighboring chapters. Draft citations still point to captions inside their own chapter. [Two-chapter live check](supabase/README.md#verify-course-generation-with-neighboring-context)
 
 ## One-command Windows verification
 
-On a Windows x64 machine, open PowerShell in the latest project checkout and run the verifier.
+For final acceptance, open PowerShell in the latest project checkout on Windows x64. Set the two public build values in the packaging environment, then run the full verifier and build the unsigned release installer. Learners use their email and password for the app's managed cloud account. [Release setup](docs/managed-cloud-release.md)
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\verify-windows.ps1
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\verify-windows.ps1 -FinalProduct -NoLaunch
 ```
 
-The first run can take several minutes. The verifier reuses installed tools and uses WinGet for missing Node.js, WebView2, Rustup and Visual Studio C++ build tools. It downloads the Rust compiler in the verification terminal after installing Rustup, so its status appears in the verification log. It loads the C++ and Rust environments for this run, restores locked dependencies, runs the Node and Rust tests and Rust lint checks, builds the Tauri desktop app, and launches it. The build type-checks the frontend. This local workflow needs no Supabase or Gemini credentials.
+The first run can take several minutes. The verifier reuses installed tools and uses WinGet for missing Node.js, WebView2, Rustup and Visual Studio C++ build tools. It downloads the Rust compiler in the verification terminal after installing Rustup, so its status appears in the verification log. It loads the C++ and Rust environments, restores locked dependencies, discovers the Node unit tests, runs the Rust tests and lint checks, type-checks the frontend, and builds the Tauri app. The verification run can build without Supabase or Gemini credentials. A separate hosted acceptance pass exercises real cloud features.
 
-- Add `-NoLaunch` for automated checks and a desktop build without launching the app or probe.
-- Add `-BuildInstaller` to build an unsigned NSIS installer and display its SHA-256.
+- `-FinalProduct` builds the unsigned release NSIS installer. The log lists its path and the summary contains its name and SHA-256. Open the installer from the resulting `bundle\nsis` folder to test the installed product.
+- Omit `-FinalProduct` for a debug build. Use `-BuildInstaller` if you need a debug installer.
+- Omit `-NoLaunch` to smoke-test startup of the built executable before installing.
 - Add `-IncludePlaybackProbe` to also build and run the Phase 0 WebView2 probe. Click **Play test segment** and close the probe after `SEGMENT_PASS`. With `-NoLaunch`, this option only builds the probe.
-- Each run writes a timestamped report under `.tmp/windows-verification/`. Close any earlier verification build before rerunning. If a Microsoft installer requests a restart, restart Windows and run the same command again.
+- Each run writes `summary.json` and `verification.log` under `.tmp/windows-verification/`. Send the summary after a pass or the full log if a stage fails. Close any earlier verification build before rerunning. If a Microsoft installer requests a restart, restart Windows and run the same command again.
 
-When the desktop app opens, create a course with a YouTube video and an authorized SRT or WebVTT file. Check caption reading, progress after restarting, the lesson's seek and pause behavior, the **Open YouTube** fallback and offline access to saved material. These are interactive checks. [Phase 0 fixture and playback instructions](directives/phase-0.md#playback)
+In the installed app, create a course from a YouTube link and test an edited duration split. Import authorized captions and check caption reading, seek and pause, **Open YouTube**, progress after restarting, and offline access. Verify the course export and sync layout file pickers. The hosted acceptance checklist also covers cloud quiz generation, the tutor, two-device sync and account cleanup. [Playback fixture](directives/phase-0.md#playback) · [Hosted acceptance](supabase/README.md#deploy-on-a-supabase-free-test-project)
+
+For the macOS run before final Windows acceptance, follow the [Phase 3 and 4 hosted checklist](docs/macos-phase-3-4-acceptance.md).
+
+To spot-check a quiz offline, grade a fresh quiz-capable draft, then disconnect and reopen the chapter. Confirm the score and caption references still appear. Choose **Export course → Markdown** while offline and open the file to check its chapters and saved study material.
 
 ## Phase 0 Windows playback probe
 

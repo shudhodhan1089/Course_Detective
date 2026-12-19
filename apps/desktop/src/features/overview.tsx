@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { ArrowRight, Clock3, Link2, Plus, Search } from "lucide-react"
 import { Button, CourseCard, CourseProgress, EmptyState, SectionHead } from "../components/ui"
-import { useLibrary } from "../stores/library"
+import { describeError, useLibrary } from "../stores/library"
 
 interface CourseActions {
   onOpen: (id: string) => void
@@ -76,7 +76,21 @@ const filters: { id: Filter; label: string }[] = [
 export function Library({ onOpen, onAdd }: CourseActions) {
   const [query, setQuery] = useState("")
   const [filter, setFilter] = useState<Filter>("active")
-  const { courses, status } = useLibrary()
+  const [importing, setImporting] = useState(false)
+  const [importError, setImportError] = useState("")
+  const { courses, status, importSyncLayout } = useLibrary()
+  async function importLayout() {
+    setImporting(true)
+    setImportError("")
+    try {
+      const course = await importSyncLayout()
+      if (course) onOpen(course.id)
+    } catch (issue) {
+      setImportError(describeError(issue, "Could not import the sync layout."))
+    } finally {
+      setImporting(false)
+    }
+  }
   const visible = courses.filter((course) => {
     const matchesFilter = filter === "archived" ? course.archived : !course.archived && (filter !== "pinned" || course.pinned)
     return matchesFilter && `${course.title} ${course.creator}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
@@ -86,8 +100,12 @@ export function Library({ onOpen, onAdd }: CourseActions) {
     <>
       <div className="page-heading">
         <div><h1>Library</h1><p>Find your courses and pick up where you left off.</p></div>
-        <Button onClick={() => onAdd()}><Plus size={17} aria-hidden /> New course</Button>
+        <div className="course-actions">
+          <Button variant="secondary" disabled={importing} onClick={() => void importLayout()}>Import sync layout</Button>
+          <Button onClick={() => onAdd()}><Plus size={17} aria-hidden /> New course</Button>
+        </div>
       </div>
+      {importError && <p className="error-message" role="alert">{importError}</p>}
       <div className="library-toolbar">
         <div className="filters" aria-label="Course status">{filters.map(({ id, label }) => (
           <Button key={id} variant={filter === id ? "secondary" : "ghost"} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}</Button>

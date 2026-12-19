@@ -3,6 +3,9 @@ import { invoke } from "@tauri-apps/api/core"
 import { Check, Circle } from "lucide-react"
 import { Button, CourseProgress, formatTime } from "../components/ui"
 import type { CourseDetail, Lesson } from "../stores/library"
+import { StudyActivity } from "./study-activity"
+import { StudySchedule } from "./study-schedule"
+import { CoursePlacement } from "./course-placement"
 
 interface OutlineChapter {
   lessonId: string
@@ -18,10 +21,11 @@ interface OutlineResult {
   entries: OutlineEntry[]
 }
 
-export function CourseOutline({ course, activeLessonId, revision, onSelect }: {
+export function CourseOutline({ course, activeLessonId, revision, activityRevision, onSelect }: {
   course: CourseDetail
   activeLessonId: string
   revision: number
+  activityRevision: number
   onSelect: (lessonId: string) => void
 }) {
   const [result, setResult] = useState<{ courseId: string; entries: OutlineEntry[] | null }>()
@@ -65,6 +69,9 @@ export function CourseOutline({ course, activeLessonId, revision, onSelect }: {
     <section className="chapter-list panel" aria-label="Course outline">
       <h2>Course outline</h2>
       <CourseProgress course={course} />
+      <StudyActivity key={id} courseId={id} revision={activityRevision} />
+      <StudySchedule key={`schedule:${id}`} course={course} />
+      {hasCaptions && <CoursePlacement key={`placement:${id}`} courseId={id} revision={revision} />}
       {entries === null && (
         <p className="outline-unavailable">Outline unavailable. <Button variant="ghost" onClick={() => setRetry((value) => value + 1)}>Retry outline</Button></p>
       )}

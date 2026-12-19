@@ -147,6 +147,13 @@ input::placeholder { color: var(--muted); }
 .workspace-grid { display: grid; grid-template-columns: minmax(180px, 245px) minmax(0, 1fr); gap: 15px; align-items: start; }
 .chapter-list { padding: 16px 13px; }
 .chapter-list h2, .chapter-list .course-progress { margin-inline: 5px; }
+.study-activity { margin: 12px 5px 0; font-size: .83rem; }
+.study-activity summary, .course-export summary { color: var(--text); cursor: pointer; font-weight: 650; }
+.study-activity dl { display: grid; gap: 5px; margin-top: 7px; }
+.study-activity dl div { display: flex; justify-content: space-between; gap: 8px; }
+.study-activity dd { color: var(--accent); font-variant-numeric: tabular-nums; }
+.course-export { align-self: center; }
+.course-export > div { display: flex; gap: 6px; margin-top: 6px; }
 .chapter-list ol { display: grid; gap: 4px; margin-top: 15px; }
 .outline-topic ol { margin-top: 3px; }
 .outline-topic h3 { margin: 8px 8px 3px; font-size: .92rem; overflow-wrap: anywhere; }

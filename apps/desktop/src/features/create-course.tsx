@@ -1,9 +1,12 @@
-import { useRef, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import type { FormEvent } from "react"
-import { open } from "@tauri-apps/plugin-dialog"
+import { invoke } from "@tauri-apps/api/core"
 import { ArrowLeft, FileText, Plus, X } from "lucide-react"
-import { Button } from "../components/ui"
+import { Button, formatTime, parseTime } from "../components/ui"
 import { describeError, useLibrary } from "../stores/library"
+import { chapterCounts, chapterRanges, splitChapterEnds, timestampMs } from "./chapter-split"
+import type { ChapterCount } from "./chapter-split"
+import { chooseCaptionFile } from "./caption-file"
 
 interface DraftChapter {
   id: number
@@ -12,14 +15,35 @@ interface DraftChapter {
   end: string
 }
 
-function parseTime(value: string) {
-  const trimmed = value.trim()
-  if (!/^\d+(?::[0-5]\d){0,2}(?:\.\d{1,3})?$/.test(trimmed)) return NaN
-  return trimmed.split(":").reduce((total, part) => total * 60 + Number(part), 0)
+type ChapterMode = "duration" | "manual" | "captions"
+
+interface SourceMetadata {
+  durationSeconds: number
+  title: string
+  creator: string
 }
 
-export function CreateCourse({ initialUrl, onBack, onCreated }: {
+function timeInput(ms: number) {
+  const seconds = formatTime(Math.floor(ms / 1000))
+  const fraction = ms % 1000
+  return fraction === 0 ? seconds : `${seconds}.${String(fraction).padStart(3, "0")}`
+}
+
+function hasVideoUrl(value: string) {
+  try {
+    const url = new URL(value)
+    return url.protocol === "https:" &&
+      (["youtube.com", "www.youtube.com", "m.youtube.com"].includes(url.hostname)
+        ? (url.pathname === "/watch" && Boolean(url.searchParams.get("v"))) || url.pathname.startsWith("/shorts/")
+        : url.hostname === "youtu.be" && url.pathname.length > 1)
+  } catch {
+    return false
+  }
+}
+
+export function CreateCourse({ initialUrl, online, onBack, onCreated }: {
   initialUrl: string
+  online: boolean
   onBack: () => void
   onCreated: (id: string) => void
 }) {
@@ -27,19 +51,74 @@ export function CreateCourse({ initialUrl, onBack, onCreated }: {
   const [title, setTitle] = useState("")
   const [creator, setCreator] = useState("")
   const [chapters, setChapters] = useState<DraftChapter[]>([{ id: 1, title: "", start: "0:00", end: "" }])
-  const [planFromCaptions, setPlanFromCaptions] = useState(false)
+  const [mode, setMode] = useState<ChapterMode>(() => hasVideoUrl(initialUrl) ? "duration" : "manual")
+  const [lookup, setLookup] = useState<{ url: string; result: SourceMetadata | null }>()
+  const [durationEdit, setDurationEdit] = useState<string>()
+  const [count, setCount] = useState<ChapterCount>(3)
+  const [splitEdits, setSplitEdits] = useState<{ titles: string[]; ends: string[] }>()
   const [captionPath, setCaptionPath] = useState<string>()
   const [error, setError] = useState("")
   const [saving, setSaving] = useState(false)
   const nextId = useRef(2)
   const busy = useRef(false)
+  const pickedMode = useRef(false)
   const add = useLibrary((state) => state.add)
+  const sourceUrl = url.trim()
+  const lookupEnabled = online && mode === "duration" && hasVideoUrl(sourceUrl)
+  const currentLookup = lookup?.url === sourceUrl ? lookup : undefined
+  const metadata = currentLookup?.result
+  const durationText = durationEdit ?? (metadata ? timeInput(timestampMs(metadata.durationSeconds)) : "")
+  const durationMs = timestampMs(parseTime(durationText))
+  const presetEnds = splitChapterEnds(durationMs, count)
+  const split = splitEdits ?? {
+    titles: presetEnds.map((_, index) => `Chapter ${index + 1}`),
+    ends: presetEnds.map(timeInput),
+  }
+  const planFromCaptions = mode === "captions"
+
+  useEffect(() => {
+    if (!lookupEnabled) return
+    let current = true
+    const timer = window.setTimeout(() => {
+      void invoke<SourceMetadata | null>("lookup_source_metadata", { youtubeUrl: sourceUrl }).then(
+        (result) => { if (current) setLookup({ url: sourceUrl, result }) },
+        () => { if (current) setLookup({ url: sourceUrl, result: null }) },
+      )
+    }, 450)
+    return () => {
+      current = false
+      window.clearTimeout(timer)
+    }
+  }, [lookupEnabled, sourceUrl])
+
+  function changeUrl(value: string) {
+    setUrl(value)
+    if (value.trim() !== sourceUrl) {
+      setLookup(undefined)
+      setDurationEdit(undefined)
+      setSplitEdits(undefined)
+    }
+    if (!pickedMode.current && hasVideoUrl(value)) setMode("duration")
+  }
+
+  function chooseMode(value: ChapterMode) {
+    pickedMode.current = true
+    setMode(value)
+    setError("")
+  }
+
+  function editSplit(field: "titles" | "ends", index: number, value: string) {
+    setDurationEdit(durationText)
+    setSplitEdits({ ...split, [field]: split[field].map((previous, at) => at === index ? value : previous) })
+  }
 
   function changeChapter(id: number, part: Partial<DraftChapter>) {
+    pickedMode.current = true
     setChapters((current) => current.map((chapter) => chapter.id === id ? { ...chapter, ...part } : chapter))
   }
 
   function addChapter() {
+    pickedMode.current = true
     const id = nextId.current++
     setChapters((current) => [...current, { id, title: "", start: current.at(-1)?.end ?? "", end: "" }])
   }
@@ -47,8 +126,8 @@ export function CreateCourse({ initialUrl, onBack, onCreated }: {
   async function chooseCaption() {
     setError("")
     try {
-      const path = await open({ multiple: false, directory: false, filters: [{ name: "Captions", extensions: ["srt", "vtt"] }] })
-      if (typeof path === "string") setCaptionPath(path)
+      const path = await chooseCaptionFile()
+      if (path) setCaptionPath(path)
     } catch (issue) {
       setError(describeError(issue, "Could not open the file picker."))
     }
@@ -57,7 +136,12 @@ export function CreateCourse({ initialUrl, onBack, onCreated }: {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy.current) return
-    const normalized = planFromCaptions ? [] : chapters.map((chapter) => ({
+    const ranges = mode === "duration"
+      ? chapterRanges(split.ends.map((end) => timestampMs(parseTime(end))), durationMs)
+      : null
+    const normalized = mode === "duration" ? (ranges ?? []).map((range, index) => ({
+      ...range, title: split.titles[index].trim(),
+    })) : planFromCaptions ? [] : chapters.map((chapter) => ({
       title: chapter.title.trim(),
       startSeconds: parseTime(chapter.start),
       endSeconds: parseTime(chapter.end),
@@ -71,6 +155,10 @@ export function CreateCourse({ initialUrl, onBack, onCreated }: {
     }
     if (planFromCaptions && !captionPath) {
       setError("Choose an SRT or WebVTT file to plan chapters from captions.")
+      return
+    }
+    if (mode === "duration" && !ranges) {
+      setError("Enter the video duration and keep each chapter end after its start.")
       return
     }
     if (invalid >= 0) {
@@ -98,20 +186,60 @@ export function CreateCourse({ initialUrl, onBack, onCreated }: {
       <form className="create-form" onSubmit={submit}>
         <fieldset className="form-panel panel" disabled={saving}>
           <legend>Video source</legend>
-          <label>YouTube URL<input type="url" required value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://www.youtube.com/watch?v=…" /></label>
+          <label>YouTube URL<input type="url" required value={url} onChange={(event) => changeUrl(event.target.value)} placeholder="https://www.youtube.com/watch?v=…" /></label>
+          {metadata && <p className="field-hint">YouTube · {metadata.title} by {metadata.creator}</p>}
           <div className="field-grid">
-            <label>Course title<input required value={title} onChange={(event) => setTitle(event.target.value)} /></label>
-            <label>Creator or channel<input required value={creator} onChange={(event) => setCreator(event.target.value)} /></label>
+            <label>Course title<input required value={title} onChange={(event) => setTitle(event.target.value)} placeholder={metadata?.title} /></label>
+            <label>Creator or channel<input required value={creator} onChange={(event) => setCreator(event.target.value)} placeholder={metadata?.creator} /></label>
           </div>
         </fieldset>
         <fieldset className="form-panel panel" disabled={saving}>
           <legend>Chapters</legend>
           <div className="caption-actions">
-            <Button variant={planFromCaptions ? "secondary" : "primary"} aria-pressed={!planFromCaptions} onClick={() => { setPlanFromCaptions(false); setError("") }}>Enter times</Button>
-            <Button variant={planFromCaptions ? "primary" : "secondary"} aria-pressed={planFromCaptions} onClick={() => { setPlanFromCaptions(true); setError("") }}>Plan from captions</Button>
+            <Button variant={mode === "duration" ? "primary" : "secondary"} aria-pressed={mode === "duration"} onClick={() => chooseMode("duration")}>Split by duration</Button>
+            <Button variant={mode === "manual" ? "primary" : "secondary"} aria-pressed={mode === "manual"} onClick={() => chooseMode("manual")}>Enter times</Button>
+            <Button variant={mode === "captions" ? "primary" : "secondary"} aria-pressed={mode === "captions"} onClick={() => chooseMode("captions")}>Plan from captions</Button>
           </div>
           {planFromCaptions ? (
             <p className="field-hint">Create chapter windows from the caption file on this device. You can queue a draft for each chapter after import.</p>
+          ) : mode === "duration" ? (
+            <>
+              {lookupEnabled && !currentLookup && <p className="field-hint" role="status">Looking up the video duration…</p>}
+              {(!lookupEnabled || currentLookup?.result === null) && !metadata && (
+                <p className="field-hint">You can enter the duration yourself when video details are unavailable.</p>
+              )}
+              <label>Video duration<input required value={durationText} placeholder="3:00:00"
+                onChange={(event) => { setDurationEdit(event.target.value); setSplitEdits(undefined) }} /></label>
+              {durationMs >= 3000 && (
+                <div className="caption-actions" role="group" aria-label="Chapter count">
+                  {chapterCounts.map((amount) => (
+                    <Button key={amount} variant={count === amount ? "primary" : "secondary"} aria-pressed={count === amount}
+                      disabled={durationMs < amount * 1000}
+                      onClick={() => {
+                        if (count !== amount) { setCount(amount); setSplitEdits(undefined); setError("") }
+                      }}>
+                      {amount} × {durationMs % (amount * 1000) !== 0 && "about "}{formatTime(Math.round(durationMs / amount / 1000))}
+                    </Button>
+                  ))}
+                </div>
+              )}
+              {Number.isFinite(durationMs) && durationMs < count * 1000 && (
+                <p className="field-hint">Choose fewer chapters or use Enter times for a short video.</p>
+              )}
+              {presetEnds.length > 0 && <>
+                <p className="field-hint">Edit the chapter names and end times. Each end time is the start of the next chapter.</p>
+                {split.ends.map((end, index) => (
+                  <div className="chapter-row" key={index}>
+                    <label>{`Chapter ${index + 1} title`}<input required value={split.titles[index]}
+                      onChange={(event) => editSplit("titles", index, event.target.value)} /></label>
+                    <label>Start<input aria-label={`Chapter ${index + 1} start`} readOnly value={split.ends[index - 1] ?? "0:00"} /></label>
+                    <label>End<input aria-label={`Chapter ${index + 1} end`} required value={end}
+                      readOnly={index === split.ends.length - 1}
+                      onChange={(event) => editSplit("ends", index, event.target.value)} /></label>
+                  </div>
+                ))}
+              </>}
+            </>
           ) : (
             <>
               <p className="field-hint" id="time-format">Enter times in seconds, M:SS, or H:MM:SS. Add chapters in playback order.</p>

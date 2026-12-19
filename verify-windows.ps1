@@ -3,13 +3,16 @@
 param(
     [switch] $NoLaunch,
     [switch] $BuildInstaller,
-    [switch] $IncludePlaybackProbe
+    [switch] $IncludePlaybackProbe,
+    [switch] $FinalProduct
 )
 
 $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
     throw 'Run this verifier in 64-bit x64 PowerShell on Windows.'
 }
+if ($FinalProduct) { $BuildInstaller = $true }
+$buildProfile = if ($FinalProduct) { 'release' } else { 'debug' }
 
 . (Join-Path $PSScriptRoot 'execution\windows\prerequisites.ps1')
 
@@ -139,9 +142,30 @@ function Initialize-Rust {
 $logDirectory = Join-Path $PSScriptRoot ('.tmp\windows-verification\' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
 New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
 $logFile = Join-Path $logDirectory 'verification.log'
+$summaryFile = Join-Path $logDirectory 'summary.json'
+$report = [ordered]@{
+    result = 'FAIL'
+    stage = 'prerequisites'
+    buildInstaller = [bool]$BuildInstaller
+    buildProfile = $buildProfile
+    installer = $null
+    playback = 'not_requested'
+    appLaunch = 'not_requested'
+    desktopInteractions = 'not_run'
+    hostedChecks = 'not_run'
+    hostedAcceptanceGuide = 'docs/macos-phase-3-4-acceptance.md'
+}
 Start-Transcript -LiteralPath $logFile | Out-Null
 Push-Location -LiteralPath $PSScriptRoot
 try {
+    if ($FinalProduct) {
+        $report.stage = 'release_configuration'
+        if ($env:COUSREDETECTIVE_SUPABASE_PROJECT_REF -cnotmatch '^[a-z0-9]{20}$' -or
+            $env:COUSREDETECTIVE_SUPABASE_PUBLISHABLE_KEY -cnotmatch '^sb_publishable_[a-zA-Z0-9_-]{1,240}$') {
+            throw 'Set the managed cloud project reference and publishable key in the build environment. See README.md.'
+        }
+        $env:COUSREDETECTIVE_REQUIRE_MANAGED_CLOUD = '1'
+    }
     $target = 'x86_64-pc-windows-msvc'
     $desktop = Join-Path $PSScriptRoot 'apps\desktop'
     $manifest = Join-Path $desktop 'src-tauri\Cargo.toml'
@@ -175,7 +199,7 @@ try {
 
     # Use the same target directory for native checks, Tauri builds, and artifact lookup.
     $env:CARGO_TARGET_DIR = Join-Path $desktop 'src-tauri\target'
-    $outputDirectory = Join-Path $env:CARGO_TARGET_DIR "$target\debug"
+    $outputDirectory = Join-Path $env:CARGO_TARGET_DIR "$target\$buildProfile"
     $application = Join-Path $outputDirectory 'CousreDetective.exe'
     $runningBuild = Get-Process -Name CousreDetective -ErrorAction SilentlyContinue |
         Where-Object Path -eq $application
@@ -185,15 +209,22 @@ try {
         Where-Object Name -match '\.test\.(?:mjs|ts)$' |
         Sort-Object FullName | ForEach-Object FullName)
     if ($unitTests.Count -eq 0) { throw 'No Node unit tests were found.' }
+    $report.stage = 'node_tests'
     Invoke-Check 'Node unit tests' $node (@('--max-old-space-size=64', '--test') + $unitTests)
 
     Push-Location -LiteralPath $desktop
     try {
+        $report.stage = 'desktop_dependencies'
         Invoke-Check 'Locked npm dependency install' $npm @('ci', '--prefer-offline', '--no-audit', '--no-fund')
+        $report.stage = 'rust_format'
         Invoke-Check 'Rust formatting' $cargo @('fmt', '--manifest-path', $manifest, '--', '--check')
+        $report.stage = 'rust_tests'
         Invoke-Check 'Rust tests' $cargo @('test', '--locked', '--manifest-path', $manifest, '--target', $target)
+        $report.stage = 'rust_lint'
         Invoke-Check 'Rust lint' $cargo @('clippy', '--locked', '--manifest-path', $manifest, '--target', $target, '--all-targets', '--', '-D', 'warnings')
-        $buildArguments = @('run', 'build', '--', '--ci', '--no-sign', '--debug', '--target', $target)
+        $report.stage = 'desktop_build'
+        $buildArguments = @('run', 'build', '--', '--ci', '--no-sign', '--target', $target)
+        if (-not $FinalProduct) { $buildArguments += '--debug' }
         if ($BuildInstaller) { $buildArguments += @('--bundles', 'nsis') } else { $buildArguments += '--no-bundle' }
         Invoke-Check 'Tauri build and frontend type check' $npm ($buildArguments + @('--', '--locked'))
     } finally {
@@ -209,13 +240,23 @@ try {
         $installer = Join-Path $outputDirectory "bundle\nsis\$($config.productName)_$($config.version)_x64-setup.exe"
         if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw "NSIS installer missing at $installer." }
         Write-Host "Built unsigned installer at $installer"
-        Get-FileHash -LiteralPath $installer -Algorithm SHA256 | Format-List | Out-Host
+        $hash = Get-FileHash -LiteralPath $installer -Algorithm SHA256
+        $report.installer = [ordered]@{ name = Split-Path -Leaf $installer; sha256 = $hash.Hash }
+        $hash | Format-List | Out-Host
+    }
+
+    if ($FinalProduct) {
+        Write-Host 'For the installed Windows app checklist, see README.md under One-command Windows verification.'
+        Write-Host "For hosted Phase 3 and 4 acceptance, see $($report.hostedAcceptanceGuide)."
     }
 
     if ($IncludePlaybackProbe) {
+        $report.stage = 'playback_probe'
+        $report.playback = 'started'
         $probe = Join-Path $PSScriptRoot 'setup-windows.ps1'
         if ($NoLaunch) {
             & $probe -SkipPlayback
+            $report.playback = 'built_only'
         } else {
             $probeLog = Join-Path $logDirectory 'playback-probe.log'
             & $probe | Tee-Object -FilePath $probeLog
@@ -225,22 +266,33 @@ try {
                 }
             }
             Write-Host 'PASS native WebView2 playback probe.'
+            $report.playback = 'passed'
         }
     }
 
     if (-not $NoLaunch) {
+        $report.stage = 'desktop_launch'
+        $report.appLaunch = 'started'
         $appProcess = Start-Process -FilePath $application -PassThru
         if ($appProcess.WaitForExit(5000)) {
             throw "The desktop app exited during startup (exit code $($appProcess.ExitCode))."
         }
-        Write-Host 'The desktop app is running. Use the checklist in the README to verify the native interactions.'
+        $report.appLaunch = 'passed'
+        Write-Host 'The desktop app is running. The README has an optional interactive feature check.'
     }
+    $report.stage = 'complete'
+    $report.result = 'PASS'
     Write-Host 'PASS automated Windows build and verification.'
 } catch {
     Write-Host "FAIL $($_.Exception.Message)"
     throw
 } finally {
     Pop-Location
-    Write-Host "Verification log saved at $logFile"
-    Stop-Transcript | Out-Null
+    try {
+        $report | ConvertTo-Json | Set-Content -LiteralPath $summaryFile -Encoding UTF8
+        Write-Host "Verification summary saved at $summaryFile"
+        Write-Host "Verification log saved at $logFile"
+    } finally {
+        Stop-Transcript | Out-Null
+    }
 }

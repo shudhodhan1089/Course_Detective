@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
+import { invoke } from "@tauri-apps/api/core"
 import {
   Archive, ArchiveRestore, ArrowLeft, ArrowUpRight, Check, Clock3,
   Pin, PinOff, Play, Trash2,
@@ -10,14 +11,22 @@ import { cuePageSize, describeError, listLessonCues, useLibrary } from "../store
 import type { CourseDetail, Cue, Lesson } from "../stores/library"
 import { CloudGeneration } from "./cloud-generation"
 import { CourseOutline } from "./course-outline"
+import { LessonNotes, flushLessonNoteWrites } from "./lesson-notes"
+import { ChapterFlashcards } from "./chapter-flashcards"
+import { LessonQuiz } from "./lesson-quiz"
+import { chooseCaptionFile } from "./caption-file"
+import { useStudyTime } from "./use-study-time"
 
-export function Workspace({ id, online, onBack, onDeleted }: {
+export function Workspace({ id, online, backLabel, onBack, onDeleted, initialLessonId, onOpenDraft }: {
   id: string
   online: boolean
+  backLabel: string
   onBack: () => void
   onDeleted: () => void
+  initialLessonId?: string
+  onOpenDraft: (courseId: string, lessonId: string) => void
 }) {
-  const { open, update, complete, remove } = useLibrary()
+  const { open, update, complete, remove, attachCaptions, load } = useLibrary()
   const [course, setCourse] = useState<CourseDetail>()
   const [lessonId, setLessonId] = useState("")
   const [loading, setLoading] = useState(true)
@@ -25,24 +34,42 @@ export function Workspace({ id, online, onBack, onDeleted }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [outlineRevision, setOutlineRevision] = useState(0)
+  const [activityRevision, setActivityRevision] = useState(0)
+  const [syncRevision, setSyncRevision] = useState(0)
+  const [syncing, setSyncing] = useState(false)
+  const [exported, setExported] = useState("")
   const operation = useRef(false)
   const confirm = useRef<HTMLDialogElement>(null)
   const playback = usePlaybackReachability(online)
   const refreshOutline = useCallback(() => setOutlineRevision((revision) => revision + 1), [])
+  const refreshActivity = useCallback(() => setActivityRevision((revision) => revision + 1), [])
+  const refreshAfterSync = useCallback(async () => {
+    setSyncRevision((revision) => revision + 1)
+    refreshActivity()
+    try {
+      const detail = await open(id)
+      setCourse(detail)
+    } catch (issue) {
+      setError(describeError(issue, "Could not reload the synced course."))
+    }
+    await load()
+  }, [id, open, load, refreshActivity])
+  useStudyTime(course?.id, refreshActivity)
 
   useEffect(() => {
     let active = true
     void open(id).then((result) => {
       if (!active) return
       setCourse(result)
-      setLessonId((result.lessons.find((lesson) => !lesson.completed) ?? result.lessons[0])?.id ?? "")
+      setLessonId((result.lessons.find((lesson) => lesson.id === initialLessonId) ??
+        result.lessons.find((lesson) => !lesson.completed) ?? result.lessons[0])?.id ?? "")
     }, (issue) => {
       if (active) setError(describeError(issue, "Could not open the course."))
     }).finally(() => {
       if (active) setLoading(false)
     })
     return () => { active = false }
-  }, [id, open, retry])
+  }, [id, open, retry, initialLessonId])
 
   async function run(action: () => Promise<void>, fallback: string) {
     if (operation.current) return
@@ -66,10 +93,34 @@ export function Workspace({ id, online, onBack, onDeleted }: {
     }, fallback)
   }
 
+  function replayCaption(startSeconds: number, endSeconds: number) {
+    if (!course) return
+    void runPlayback(async () => {
+      await playLesson(course.videoId, { startSeconds, endSeconds })
+    }, "Could not replay this video segment.")
+  }
+
+  function exportCourse(format: "markdown" | "json" | "sync") {
+    setExported("")
+    void run(async () => {
+      const file = format === "sync"
+        ? await invoke<string | null>("export_sync_layout", { courseId: id })
+        : await invoke<string | null>("export_course", { courseId: id, format })
+      if (file) setExported(file)
+    }, "Could not export this course.")
+  }
+
+  function importCaptions() {
+    void run(async () => {
+      const path = await chooseCaptionFile()
+      if (path) setCourse(await attachCaptions(id, path))
+    }, "Could not import captions.")
+  }
+
   const lesson = course?.lessons.find((item) => item.id === lessonId)
   return (
     <>
-      <Button variant="ghost" className="back-button" onClick={onBack}><ArrowLeft size={17} aria-hidden /> Back to library</Button>
+      <Button variant="ghost" className="back-button" onClick={onBack}><ArrowLeft size={17} aria-hidden /> {backLabel}</Button>
       {error && <p className="error-message" role="alert">{error}</p>}
       {loading && <p className="status-line" role="status">Opening course…</p>}
       {!loading && !course && <Button variant="secondary" onClick={() => { setError(""); setLoading(true); setRetry((value) => value + 1) }}>Try again</Button>}
@@ -84,11 +135,20 @@ export function Workspace({ id, online, onBack, onDeleted }: {
               <Button variant="secondary" disabled={busy} onClick={() => void run(async () => setCourse(await update(id, { archived: !course.archived })), "Could not change archive status.")}>
                 {course.archived ? <ArchiveRestore size={16} aria-hidden /> : <Archive size={16} aria-hidden />}{course.archived ? "Restore" : "Archive"}
               </Button>
-              <Button variant="danger" disabled={busy} onClick={() => confirm.current?.showModal()}><Trash2 size={16} aria-hidden /> Delete</Button>
+              <details className="course-export">
+                <summary>Export course</summary>
+                <div>
+                  <Button variant="secondary" disabled={busy} onClick={() => exportCourse("markdown")}>Markdown</Button>
+                  <Button variant="secondary" disabled={busy} onClick={() => exportCourse("json")}>JSON</Button>
+                  <Button variant="secondary" disabled={busy} onClick={() => exportCourse("sync")}>Sync layout</Button>
+                </div>
+              </details>
+              <Button variant="danger" disabled={busy || syncing} onClick={() => confirm.current?.showModal()}><Trash2 size={16} aria-hidden /> Delete</Button>
             </div>
           </div>
+          {exported && <p className="status-line" role="status">Saved {exported}</p>}
           <div className="workspace-grid">
-            <CourseOutline course={course} activeLessonId={lessonId} revision={outlineRevision}
+            <CourseOutline course={course} activeLessonId={lessonId} revision={outlineRevision} activityRevision={activityRevision}
               onSelect={(id) => { setLessonId(id); setError("") }} />
             {lesson && (
               <section className="lesson-section">
@@ -97,27 +157,45 @@ export function Workspace({ id, online, onBack, onDeleted }: {
                   <div className="lesson-actions">
                     <Button disabled={playback.available !== true || busy} onClick={() => void runPlayback(async () => { await playLesson(course.videoId, lesson) }, "Could not open the player. Try YouTube in your browser.")}><Play size={17} aria-hidden /> Play lesson</Button>
                     <Button variant="secondary" disabled={playback.available !== true || busy} onClick={() => void runPlayback(() => openYouTube(course.videoId, lesson.startSeconds), "Could not open YouTube.")}>Open YouTube <ArrowUpRight size={17} aria-hidden /></Button>
-                    <Button variant={lesson.completed ? "ghost" : "secondary"} disabled={busy} onClick={() => void run(async () => setCourse(await complete(id, lesson.id, !lesson.completed)), "Could not update lesson progress.")}>
+                    <Button variant={lesson.completed ? "ghost" : "secondary"} disabled={busy || syncing} onClick={() => void run(async () => setCourse(await complete(id, lesson.id, !lesson.completed)), "Could not update lesson progress.")}>
                       <Check size={17} aria-hidden />{lesson.completed ? "Mark incomplete" : "Mark complete"}
                     </Button>
                   </div>
                   {playback.available === null && <p role="status">Checking playback connection…</p>}
                   {playback.available === false && <p role="status">Video playback requires a connection to YouTube. Your captions and progress are available here.</p>}
                 </div>
-                <Captions key={lesson.id} course={course} lesson={lesson} online={playback.available === true && !busy} onOpen={(start) => void runPlayback(() => openYouTube(course.videoId, start), "Could not open YouTube.")} />
+                <Captions key={`captions:${lesson.id}`} course={course} lesson={lesson} online={playback.available === true && !busy}
+                  importing={busy} onImport={importCaptions} onOpen={(start) => void runPlayback(() => openYouTube(course.videoId, start), "Could not open YouTube.")} />
                 <CloudGeneration courseId={course.id} lessonId={lesson.id} chapterCount={course.lessons.length} hasCaptions={course.hasCaptions} online={online}
+                  startSeconds={lesson.startSeconds} endSeconds={lesson.endSeconds}
                   canReplay={playback.available === true && !busy}
                   onDraftSaved={refreshOutline}
-                  onReplay={(startSeconds, endSeconds) => void runPlayback(async () => {
-                    await playLesson(course.videoId, { startSeconds, endSeconds })
-                  }, "Could not replay this caption.")}
+                  onSynced={refreshAfterSync}
+                  onOpenDraft={(courseId, chapterId) => {
+                    if (courseId === id && chapterId !== lessonId) setLessonId(chapterId)
+                    else onOpenDraft(courseId, chapterId)
+                  }}
+                  onSyncBusy={setSyncing}
+                  beforeSync={flushLessonNoteWrites}
+                  onReplay={replayCaption}
                 />
+                <LessonQuiz key={`quiz:${lesson.id}`} courseId={course.id} lessonId={lesson.id}
+                  revision={outlineRevision} canReplay={playback.available === true && !busy} onReplay={replayCaption}
+                  onGradeSaved={refreshActivity} />
+                <LessonNotes key={`notes:${lesson.id}`} courseId={course.id} lesson={lesson} editingDisabled={syncing} syncRevision={syncRevision}
+                  canReplay={playback.available === true && !busy}
+                  onReplay={(startSeconds) => void runPlayback(async () => {
+                    await playLesson(course.videoId, { startSeconds, endSeconds: lesson.endSeconds })
+                  }, "Could not replay this bookmark.")}
+                />
+                <ChapterFlashcards key={`flashcards:${lesson.id}`} courseId={course.id} lessonId={lesson.id}
+                  onChange={refreshActivity} />
               </section>
             )}
           </div>
           <dialog ref={confirm} className="confirm-dialog panel" aria-labelledby="confirm-title">
             <h2 id="confirm-title">Delete this course?</h2>
-            <p>This removes <strong>{course.title}</strong>, its imported captions and lesson progress from this device.</p>
+            <p>This removes <strong>{course.title}</strong> and its local captions, notes, flashcards, saved drafts, quiz attempts and progress.</p>
             <div className="dialog-actions">
               <Button autoFocus variant="secondary" onClick={() => confirm.current?.close()}>Cancel</Button>
               <Button variant="danger" onClick={() => {
@@ -132,10 +210,12 @@ export function Workspace({ id, online, onBack, onDeleted }: {
   )
 }
 
-function Captions({ course, lesson, online, onOpen }: {
+function Captions({ course, lesson, online, importing, onImport, onOpen }: {
   course: CourseDetail
   lesson: Lesson
   online: boolean
+  importing: boolean
+  onImport: () => void
   onOpen: (startSeconds: number) => void
 }) {
   const [page, setPage] = useState(0)
@@ -161,7 +241,12 @@ function Captions({ course, lesson, online, onOpen }: {
   return (
     <section className="captions panel" aria-labelledby="captions-title">
       <h2 id="captions-title">Transcript</h2>
-      {!hasCaptions && <p>No caption file was imported for this course.</p>}
+      {!hasCaptions && (
+        <>
+          <p>Import an SRT or WebVTT file you have permission to use for this video.</p>
+          <Button variant="secondary" disabled={importing} onClick={onImport}>Import captions</Button>
+        </>
+      )}
       {hasCaptions && error && <div className="status-line" role="alert">{error} <Button variant="secondary" onClick={() => setRetry((value) => value + 1)}>Try again</Button></div>}
       {hasCaptions && !cues && !error && <p role="status">Loading captions…</p>}
       {cues && (cues.length > 0 ? (

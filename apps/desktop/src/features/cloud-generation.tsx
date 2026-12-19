@@ -1,21 +1,32 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import type { FormEvent } from "react"
 import { invoke } from "@tauri-apps/api/core"
+import { LessonTutor } from "./lesson-tutor"
+import { CloudAccount } from "./cloud-account"
+import { CloudSync } from "./cloud-sync"
+import { ActiveDraftRecovery } from "./active-draft-recovery"
 import { Cloud, LogOut, RefreshCw } from "lucide-react"
-import { Button, formatTime } from "../components/ui"
+import { Button, formatTime, parseTime } from "../components/ui"
 import { describeError } from "../stores/library"
 import { CourseDrafting } from "./course-drafting"
+import { CaptionReferences, useLessonCitations } from "./lesson-citations"
 import "../theme/cloud-generation.css"
 
 interface CloudGenerationProps {
   courseId: string
   lessonId: string
   chapterCount: number
+  startSeconds: number
+  endSeconds: number
   hasCaptions: boolean
   online: boolean
   canReplay: boolean
   onReplay: (startSeconds: number, endSeconds: number) => void
   onDraftSaved: () => void
+  onSynced: () => Promise<void>
+  beforeSync: () => Promise<void>
+  onSyncBusy: (busy: boolean) => void
+  onOpenDraft: (courseId: string, lessonId: string) => void
 }
 
 interface CloudSession {
@@ -30,16 +41,15 @@ interface Draft {
   sections: { heading: string; body: string; evidenceIds: string[] }[]
 }
 
-interface Citation {
-  id: string
-  startMs: number
-  endMs: number
-  text: string
-}
-
 type JobStatus = "queued" | "generating" | "paused_quota" | "ready" | "failed" | "cancelled"
 type Action = "read" | "create" | "step" | "cancel"
-type Operation = Action | "sign-in" | "sign-out"
+type Operation = Action | "sign-in" | "sign-up" | "sign-out" | "analyze"
+type ConnectionMode = "managed" | "developer" | "unavailable"
+
+interface StudyWindow {
+  startMs: number
+  endMs: number
+}
 
 interface Job {
   id: string
@@ -105,15 +115,15 @@ const jobMessages: Record<JobStatus, string> = {
   queued: "Your job is saved. Start a generation step when you are ready.",
   generating: "A request is in progress or recovering. Refresh its status or resume an interrupted step.",
   paused_quota: "Your checkpoint is saved. Resume when free capacity becomes available.",
-  ready: "Use the draft below alongside the original video and transcript.",
-  failed: "Review the captions before starting a new generation job.",
+  ready: "Use the draft below alongside the original video and its source references.",
+  failed: "Review the source evidence before starting a new generation job.",
   cancelled: "You can create another job for this chapter.",
 }
 
 const generationErrors = new Map([
   ["AUTH_REQUIRED", "Your cloud session expired. Sign out and sign in again."],
   ["EXPIRED", "Your cloud account expired. Your local draft remains on this device."],
-  ["CONFLICT", "A generation job is already active. Finish or cancel it before creating another."],
+  ["CONFLICT", "The cloud draft state changed. Check the active draft before retrying."],
   ["NOT_FOUND", "The cloud job is unavailable."],
   ["STORAGE_LIMIT", "Your project's free storage limit was reached."],
   ["VALIDATION_FAILED", "This chapter or generated result did not pass validation."],
@@ -124,6 +134,8 @@ const generationErrors = new Map([
 ])
 
 const operationLabels: Record<Operation, string> = {
+  "sign-up": "Creating your account…",
+  analyze: "Analyzing the selected video window…",
   read: "Checking the cloud checkpoint…",
   create: "Saving the cloud checkpoint…",
   step: "Generating the draft…",
@@ -136,9 +148,16 @@ export function CloudGeneration(props: CloudGenerationProps) {
   return <LessonGeneration key={`${props.courseId}:${props.lessonId}`} {...props} />
 }
 
-function LessonGeneration({ courseId, lessonId, chapterCount, hasCaptions, online, canReplay, onReplay, onDraftSaved }: CloudGenerationProps) {
+function LessonGeneration({ courseId, lessonId, chapterCount, startSeconds, endSeconds, hasCaptions, online, canReplay, onReplay, onDraftSaved, onSynced, beforeSync, onSyncBusy, onOpenDraft }: CloudGenerationProps) {
   const headingId = useId()
   const [session, setSession] = useState<CloudSession | null>()
+  const [connectionMode, setConnectionMode] = useState<ConnectionMode>()
+  const [authMessage, setAuthMessage] = useState("")
+  const [recovery, setRecovery] = useState(0)
+  const [statusRefresh, setStatusRefresh] = useState(0)
+  const showRecovery = useCallback(() => setRecovery((value) => value + 1), [])
+  const [accountBlocked, setAccountBlocked] = useState(false)
+  const [deletedAccount, setDeletedAccount] = useState(false)
   const [draft, setDraft] = useState<Draft | null>(null)
   const [draftError, setDraftError] = useState("")
   const [job, setJob] = useState<Job | null>()
@@ -149,6 +168,14 @@ function LessonGeneration({ courseId, lessonId, chapterCount, hasCaptions, onlin
   const [clock, setClock] = useState(Date.now)
   const [courseRunning, setCourseRunning] = useState(false)
   const [draftRevision, setDraftRevision] = useState(0)
+  const [videoWindow, setVideoWindow] = useState<StudyWindow | null>()
+  const [videoAvailable, setVideoAvailable] = useState(false)
+  const [videoStart, setVideoStart] = useState("")
+  const [analysisConsent, setAnalysisConsent] = useState(false)
+  const videoStartMs = Math.round((videoStart.trim() ? parseTime(videoStart) : startSeconds) * 1000)
+  const chapterEndMs = Math.round(endSeconds * 1000)
+  const validVideoStart = Number.isSafeInteger(videoStartMs) && videoStartMs >= Math.round(startSeconds * 1000) && videoStartMs < chapterEndMs
+  const hasEvidence = hasCaptions || Boolean(videoWindow)
   const actionInProgress = useRef<{ id: number; task: Operation } | null>(null)
   const nextActionId = useRef(0)
   const retryMs = job?.retryAt ? Date.parse(job.retryAt) : NaN
@@ -156,6 +183,7 @@ function LessonGeneration({ courseId, lessonId, chapterCount, hasCaptions, onlin
   const expireCourseSession = useCallback(() => {
     setSession(null)
     setJob(undefined)
+    setRecovery(0)
     setError("Sign in to the cloud again to continue.")
   }, [])
   const updateCourseDraft = useCallback(() => {
@@ -174,6 +202,26 @@ function LessonGeneration({ courseId, lessonId, chapterCount, hasCaptions, onlin
 
   useEffect(() => {
     let active = true
+    void invoke<StudyWindow | null>("local_video_study_window", { courseId, lessonId }).then(
+      (result) => { if (active) setVideoWindow(result) },
+      () => { if (active) setVideoWindow(null) },
+    )
+    return () => { active = false }
+  }, [courseId, lessonId])
+
+  useEffect(() => {
+    if (!session || !online || hasCaptions || accountBlocked) return
+    let active = true
+    setVideoAvailable(false)
+    void invoke<boolean>("video_study_available").then(
+      (value) => { if (active) setVideoAvailable(value) },
+      () => { if (active) setVideoAvailable(false) },
+    )
+    return () => { active = false }
+  }, [session, online, hasCaptions, accountBlocked])
+
+  useEffect(() => {
+    let active = true
     void invoke<CloudSession | null>("cloud_session_status").then(
       (value) => { if (active) setSession(value) },
       () => {
@@ -182,11 +230,15 @@ function LessonGeneration({ courseId, lessonId, chapterCount, hasCaptions, onlin
         setError("Could not check the cloud session.")
       },
     )
+    void invoke<ConnectionMode>("cloud_connection_mode").then(
+      (mode) => { if (active) setConnectionMode(mode) },
+      () => { if (active) setConnectionMode("unavailable") },
+    )
     return () => { active = false }
   }, [])
 
   useEffect(() => {
-    if (!session || !online || !hasCaptions || courseRunning || actionInProgress.current) {
+    if (!session || accountBlocked || !online || !hasEvidence || courseRunning || actionInProgress.current) {
       setChecking(false)
       return
     }
@@ -209,7 +261,7 @@ function LessonGeneration({ courseId, lessonId, chapterCount, hasCaptions, onlin
       if (active) setChecking(false)
     })
     return () => { active = false }
-  }, [courseId, lessonId, session, online, hasCaptions, courseRunning, onDraftSaved])
+  }, [courseId, lessonId, session, accountBlocked, online, hasEvidence, courseRunning, onDraftSaved, statusRefresh])
 
   useEffect(() => {
     if (!Number.isFinite(retryMs) || retryMs <= Date.now()) return
@@ -239,8 +291,9 @@ function LessonGeneration({ courseId, lessonId, chapterCount, hasCaptions, onlin
     }
   }
 
-  async function signIn(event: FormEvent<HTMLFormElement>) {
+  async function signIn(event: FormEvent<HTMLFormElement>, createAccount: boolean): Promise<boolean> {
     event.preventDefault()
+    setAuthMessage("")
     const form = event.currentTarget
     const data = new FormData(form)
     const input = {
@@ -249,20 +302,32 @@ function LessonGeneration({ courseId, lessonId, chapterCount, hasCaptions, onlin
       email: String(data.get("email") ?? "").trim(),
       password: String(data.get("password") ?? ""),
     }
-    for (const name of ["email", "password"]) {
-      const field = form.elements.namedItem(name)
-      if (field instanceof HTMLInputElement) field.value = ""
-      data.delete(name)
+    const passwordField = form.elements.namedItem("password")
+    if (passwordField instanceof HTMLInputElement) passwordField.value = ""
+    data.delete("password")
+    if (createAccount) {
+      let sent = false
+      await run("sign-up", () => invoke("cloud_sign_up_managed", { email: input.email, password: input.password }),
+        () => { sent = true; setAuthMessage("Check your email to confirm your account, then sign in.") },
+        (issue) => describeError(issue, "Could not create an account. Try again later."))
+      return sent
     }
     await run("sign-in", async () => {
+      if (connectionMode === "managed") {
+        return invoke<CloudSession>("cloud_sign_in_managed", { email: input.email, password: input.password })
+      }
       await invoke("cloud_sign_in", { input })
       const connected = await invoke<CloudSession | null>("cloud_session_status")
       if (!connected) throw new Error("No session")
       return connected
     }, (connected) => {
       setJob(undefined)
+      setAccountBlocked(false)
+      setDeletedAccount(false)
+      setRecovery(0)
       setSession(connected)
-    }, () => "Could not sign in. Check the free project URL, publishable key and account credentials.")
+    }, (issue) => describeError(issue, "Could not sign in. Check your account details."))
+    return false
   }
 
   function signOut() {
@@ -270,14 +335,17 @@ function LessonGeneration({ courseId, lessonId, chapterCount, hasCaptions, onlin
       setSession(null)
       setJob(undefined)
       setConsent(false)
+      setAccountBlocked(false)
+      setRecovery(0)
     }, () => "Could not sign out of this device.")
   }
 
   function send(action: Action) {
-    if (!session || !online || !hasCaptions || (action === "create" && !consent) || (action === "step" && waiting)) return
+    if (!session || accountBlocked || !online || !hasEvidence || (action === "create" && !consent) || (action === "step" && waiting)) return
     void run(action, () => requestJob(courseId, lessonId, action), ({ reply, localDraft, localDraftError, sessionExpired }) => {
       if (!reply.error || reply.job) setJob(reply.job)
       if (reply.error) setError(generationErrorMessage(reply.error))
+      if (reply.error === "CONFLICT") showRecovery()
       if (sessionExpired) {
         setSession(null)
         setJob(undefined)
@@ -290,6 +358,18 @@ function LessonGeneration({ courseId, lessonId, chapterCount, hasCaptions, onlin
     }, generationErrorMessage)
   }
 
+  function analyzeVideo() {
+    if (!session || !online || accountBlocked || !videoAvailable || !validVideoStart || !analysisConsent) return
+    setAnalysisConsent(false)
+    void run("analyze", () => invoke<StudyWindow>("analyze_video_study_window", {
+      courseId, lessonId, startMs: videoStartMs, consent: true,
+    }), (window) => {
+      setVideoWindow(window)
+      // Refresh after the analyzer releases its foreground action guard.
+      setStatusRefresh((value) => value + 1)
+    }, (issue) => describeError(issue, "Could not analyze this video window."))
+  }
+
   const canCreate = job === null || job?.status === "failed" || job?.status === "cancelled"
   const active = job?.status === "queued" || job?.status === "generating" || job?.status === "paused_quota"
   const lessonBusy = operation !== null || checking
@@ -300,27 +380,71 @@ function LessonGeneration({ courseId, lessonId, chapterCount, hasCaptions, onlin
   return (
     <section className="cloud-generation panel" aria-labelledby={headingId}>
       <header className="cloud-heading">
-        <h2 id={headingId}><Cloud size={20} aria-hidden /> Cloud lesson draft</h2>
+        <h2 id={headingId}><Cloud size={20} aria-hidden /> {hasCaptions ? "Cloud lesson draft" : "Cloud study tools"}</h2>
         {online && session && job && <span className="cloud-status">{statusLabels[job.status]}</span>}
       </header>
       <div className="cloud-messages">
         {!online && <p>Cloud generation is paused while offline. Saved drafts are available on this device.</p>}
-        {!hasCaptions && <p>Generation requires an authorized caption file for this course.</p>}
-        {online && hasCaptions && session === undefined && <p role="status">Checking cloud sign-in…</p>}
+        {!hasCaptions && !videoAvailable && !videoWindow && <p>Video study drafts are a preview for approved accounts. You can also import authorized captions.</p>}
+        {online && session === undefined && <p role="status">Checking cloud sign-in…</p>}
         {checking && <p role="status">{operationLabels.read}</p>}
+        {deletedAccount && <p role="status">Cloud deletion requested. Your local study material is still available.</p>}
+        {authMessage && <p role="status">{authMessage}</p>}
         {operation && <p role="status">{operationLabels[operation]}</p>}
         {error && <p className="error-message" role="alert">{error}</p>}
       </div>
 
-      {online && hasCaptions && session === null && <CloudSignIn busy={busy} onSubmit={signIn} />}
+      {online && session === null && connectionMode === "unavailable" && (
+        <p className="field-hint">Online features are unavailable in this build. You can create a course and study on this device.</p>
+      )}
+      {online && session === null && (connectionMode === "managed" || connectionMode === "developer") && (
+        <CloudSignIn busy={busy} mode={connectionMode} onSubmit={signIn} />
+      )}
       {session && (
-        <div className="cloud-account">
-          <span>Signed in as <strong>{session.email}</strong><br />{session.projectUrl}</span>
-          <Button variant="ghost" disabled={busy} onClick={signOut}><LogOut size={16} aria-hidden /> Sign out</Button>
-        </div>
+        <>
+          <div className="cloud-account">
+            <span>Signed in as <strong>{session.email}</strong>{connectionMode === "developer" && <><br />{session.projectUrl}</>}</span>
+            <Button variant="ghost" disabled={busy} onClick={signOut}><LogOut size={16} aria-hidden /> Sign out</Button>
+          </div>
+          <CloudAccount key={`${session.projectUrl}:${session.email}`} online={online} disabled={busy}
+            onBlocked={setAccountBlocked} onDeleted={() => {
+              setSession(null)
+              setJob(undefined)
+              setConsent(false)
+              setAccountBlocked(false)
+              setRecovery(0)
+              setDeletedAccount(true)
+            }} />
+          {!accountBlocked && <CloudSync key={`sync:${session.projectUrl}:${session.email}`}
+            email={session.email} online={online} disabled={busy} onChanged={onSynced} beforeSync={beforeSync} onBusy={onSyncBusy} />}
+        </>
       )}
 
-      {online && hasCaptions && session && (
+      {online && session && !accountBlocked && recovery > 0 && (
+        <ActiveDraftRecovery revision={recovery} onOpen={onOpenDraft} onCleared={() => {
+          setError("")
+          setStatusRefresh((value) => value + 1)
+        }} />
+      )}
+
+      {!hasCaptions && videoWindow && <p role="status">AI-derived evidence saved for {formatTime(videoWindow.startMs / 1000)}–{formatTime(videoWindow.endMs / 1000)}.</p>}
+      {online && !hasCaptions && session && !accountBlocked && videoAvailable && videoWindow === null && (
+        <div className="cloud-checkpoint">
+          <p>Analyze up to two minutes of this chapter to prepare evidence for a lesson draft and quiz.</p>
+          {endSeconds - startSeconds > 120 && (
+            <label>Video window start<input type="text" value={videoStart} disabled={busy}
+              placeholder={formatTime(startSeconds)} aria-invalid={!validVideoStart}
+              onChange={(event) => { setVideoStart(event.target.value); setAnalysisConsent(false) }} /></label>
+          )}
+          {validVideoStart ? <p className="field-hint">{formatTime(videoStartMs / 1000)}–{formatTime(Math.min(videoStartMs + 120000, chapterEndMs) / 1000)}</p> : <p>Enter a time within this chapter.</p>}
+          <label className="cloud-consent">
+            <input type="checkbox" checked={analysisConsent} disabled={busy} onChange={(event) => setAnalysisConsent(event.target.checked)} />
+            <span>I have permission to send this public video window to Google Gemini and save the resulting evidence. Google may use the input and response to improve its products.</span>
+          </label>
+          <Button onClick={analyzeVideo} disabled={!analysisConsent || !validVideoStart || busy}>Analyze video window</Button>
+        </div>
+      )}
+      {online && hasEvidence && session && !accountBlocked && (
         <div className="cloud-checkpoint">
           {job && (
             <div className="cloud-job-summary" aria-live="polite">
@@ -332,7 +456,9 @@ function LessonGeneration({ courseId, lessonId, chapterCount, hasCaptions, onlin
           {canCreate && (
             <label className="cloud-consent">
               <input type="checkbox" checked={consent} disabled={busy} onChange={(event) => setConsent(event.target.checked)} />
-              <span>I have permission to store this chapter's source details and captions in Supabase and send its captions to Google Gemini. Google may use the captions and its response to improve products. Only use captions that contain no personal, sensitive, or confidential information.</span>
+              <span>{videoWindow
+                ? "I have permission to store the source details and the evidence prepared for this draft in Supabase and send the evidence to Google Gemini. Google may use the evidence and its response to improve products. Only share material without personal, sensitive, or confidential information."
+                : "I have permission to store this chapter's source details and captions in Supabase and send its captions to Google Gemini. Google may use the captions and its response to improve products. Only use captions that contain no personal, sensitive, or confidential information."}</span>
             </label>
           )}
           <div className="cloud-actions">
@@ -348,15 +474,20 @@ function LessonGeneration({ courseId, lessonId, chapterCount, hasCaptions, onlin
         </div>
       )}
 
-      {online && hasCaptions && session && chapterCount > 1 && (
+      {online && hasCaptions && session && !accountBlocked && chapterCount > 1 && (
         <CourseDrafting courseId={courseId} lessonStatus={job?.status} disabled={lessonBusy} onRunningChange={setCourseRunning}
-          onDraftSaved={updateCourseDraft} onSessionExpired={expireCourseSession} />
+          onDraftSaved={updateCourseDraft} onSessionExpired={expireCourseSession} onConflict={showRecovery} refresh={statusRefresh} />
       )}
 
       {draftError && <p className="error-message" role="alert">{draftError}</p>}
       {returnedDraft && !displayedDraft && <p className="error-message" role="alert">The cloud draft could not be displayed. Refresh the job status to try again.</p>}
       {displayedDraft && <GeneratedDraft courseId={courseId} lessonId={lessonId} draft={displayedDraft}
         saved={draft !== null} canReplay={canReplay} onReplay={onReplay} />}
+      {session && !accountBlocked && (
+        <LessonTutor key={`${session.projectUrl}:${session.email}:${hasCaptions}`} courseId={courseId} lessonId={lessonId}
+          hasCaptions={hasCaptions} startSeconds={startSeconds} endSeconds={endSeconds}
+          online={online} canReplay={canReplay} onReplay={onReplay} />
+      )}
     </section>
   )
 }
@@ -366,29 +497,36 @@ function generationErrorMessage(issue: unknown) {
   return generationErrors.get(original) ?? original
 }
 
-function CloudSignIn({ busy, onSubmit }: {
+function CloudSignIn({ busy, mode, onSubmit }: {
   busy: boolean
-  onSubmit: (event: FormEvent<HTMLFormElement>) => Promise<void>
+  mode: "managed" | "developer"
+  onSubmit: (event: FormEvent<HTMLFormElement>, createAccount: boolean) => Promise<boolean>
 }) {
+  const [createAccount, setCreateAccount] = useState(false)
+  const developer = mode === "developer"
   return (
     <details className="cloud-setup">
-      <summary>Connect a Supabase Free project</summary>
-      <form className="cloud-form" autoComplete="off" onSubmit={(event) => void onSubmit(event)}>
-        <p>Use the project URL, publishable key and an existing account for this project.</p>
+      <summary>{developer ? "Connect a Supabase Free project" : "Sign in or create an account"}</summary>
+      <form className="cloud-form" onSubmit={(event) => void onSubmit(event, !developer && createAccount).then((created) => { if (created) setCreateAccount(false) })}>
         <fieldset disabled={busy}>
-          <label>Project URL
-            <input name="projectUrl" type="url" placeholder="https://your-project.supabase.co" maxLength={256} spellCheck={false} required />
-          </label>
-          <label>Publishable key
-            <input name="publishableKey" placeholder="sb_publishable_…" autoCapitalize="none" spellCheck={false} maxLength={255} required />
-          </label>
+          {developer && <>
+            <label>Project URL
+              <input name="projectUrl" type="url" placeholder="https://your-project.supabase.co" maxLength={256} spellCheck={false} required />
+            </label>
+            <label>Publishable key
+              <input name="publishableKey" placeholder="sb_publishable_…" autoCapitalize="none" spellCheck={false} maxLength={255} required />
+            </label>
+          </>}
           <label>Account email
-            <input name="email" type="email" maxLength={254} spellCheck={false} required />
+            <input name="email" type="email" autoComplete="username" maxLength={254} spellCheck={false} required />
           </label>
           <label>Account password
-            <input name="password" type="password" autoComplete="off" maxLength={1_024} required />
+            <input name="password" type="password" autoComplete={createAccount ? "new-password" : "current-password"} maxLength={1_024} required />
           </label>
-          <Button type="submit">Sign in</Button>
+          <div className="cloud-actions">
+            <Button type="submit">{createAccount ? "Send confirmation email" : "Sign in"}</Button>
+            {!developer && <Button variant="ghost" onClick={() => setCreateAccount(!createAccount)}>{createAccount ? "Back to sign in" : "Create account"}</Button>}
+          </div>
         </fieldset>
       </form>
     </details>
@@ -401,23 +539,8 @@ function GeneratedDraft({ courseId, lessonId, draft, saved, canReplay, onReplay 
   draft: Draft
   saved: boolean
 } & Pick<CloudGenerationProps, "canReplay" | "onReplay">) {
-  const [loaded, setLoaded] = useState<{ draft: Draft; citations: Map<string, Citation>; incomplete: boolean }>()
-
-  useEffect(() => {
-    let active = true
-    const evidenceIds = [...new Set(draft.sections.flatMap((section) => section.evidenceIds))]
-    void invoke<Citation[]>("local_draft_citations", { courseId, lessonId, evidenceIds }).then(
-      (result) => {
-        if (!active) return
-        const citations = new Map(result.map((item) => [item.id, item]))
-        setLoaded({ draft, citations, incomplete: evidenceIds.some((id) => !citations.has(id)) })
-      },
-      () => { if (active) setLoaded({ draft, citations: new Map(), incomplete: true }) },
-    )
-    return () => { active = false }
-  }, [courseId, lessonId, draft])
-
-  const references = loaded?.draft === draft ? loaded : undefined
+  const ids = useMemo(() => [...new Set(draft.sections.flatMap((section) => section.evidenceIds))], [draft])
+  const references = useLessonCitations(courseId, lessonId, ids)
   return (
     <article className="generated-draft">
       <header>
@@ -431,38 +554,15 @@ function GeneratedDraft({ courseId, lessonId, draft, saved, canReplay, onReplay 
           {draft.objectives.map((objective, index) => <li key={index}>{objective}</li>)}
         </ul>
       </section>
-      {draft.sections.map(({ heading, body, evidenceIds }, index) => {
-        const captions = evidenceIds.flatMap((id) => {
-          const caption = references?.citations.get(id)
-          return caption ? [caption] : []
-        })
-        return (
-          <section key={index}>
-            <h4>{heading}</h4>
-            <p>{body}</p>
-            {captions.length > 0 && (
-              <ul className="draft-evidence" aria-label="Referenced captions">
-                {captions.map(({ id, startMs, endMs, text }) => {
-                  const start = formatTime(startMs / 1000)
-                  const end = formatTime(endMs / 1000)
-                  return (
-                    <li key={id}>
-                      <details>
-                        <summary>{start === end ? start : `${start}–${end}`}</summary>
-                        <blockquote>{text}</blockquote>
-                        <Button variant="secondary" disabled={!canReplay} onClick={() => onReplay(startMs / 1000, endMs / 1000)}>
-                          Replay caption
-                        </Button>
-                      </details>
-                    </li>
-                  )
-                })}
-              </ul>
-            )}
-          </section>
-        )
-      })}
-      {references?.incomplete && <p>Some caption references could not be opened.</p>}
+      {draft.sections.map(({ heading, body, evidenceIds }, index) => (
+        <section key={index}>
+          <h4>{heading}</h4>
+          <p>{body}</p>
+          <CaptionReferences evidenceIds={evidenceIds} citations={references?.citations}
+            canReplay={canReplay} onReplay={onReplay} />
+        </section>
+      ))}
+      {references?.incomplete && <p>Some source references could not be opened.</p>}
     </article>
   )
 }

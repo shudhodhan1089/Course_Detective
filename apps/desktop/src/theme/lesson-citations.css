@@ -1,0 +1,5 @@
+.draft-evidence { display: grid; gap: 6px; margin-top: 8px; }
+.draft-evidence li { color: var(--muted-elevated); background: var(--elevated); border-radius: 5px; font-size: .8rem; }
+.draft-evidence details { padding: 6px 9px; }
+.draft-evidence summary { cursor: pointer; color: var(--text); font-variant-numeric: tabular-nums; }
+.draft-evidence blockquote { margin: 8px 0; white-space: pre-wrap; color: var(--text); }

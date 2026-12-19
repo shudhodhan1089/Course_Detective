@@ -2,3 +2,12 @@ project_id = "cousredetective"
 
 [functions.generation]
 verify_jwt = true
+
+[functions.account]
+verify_jwt = true
+
+[functions.source-metadata]
+verify_jwt = false
+
+[functions.sync]
+verify_jwt = true

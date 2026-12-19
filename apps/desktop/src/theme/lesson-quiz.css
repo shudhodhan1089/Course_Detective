@@ -1,0 +1,14 @@
+.lesson-quiz { padding: clamp(15px, 2.1vw, 25px); }
+.lesson-quiz > summary { color: var(--text); cursor: pointer; font-family: var(--font-heading); font-weight: 730; }
+.lesson-quiz-body { display: grid; gap: 10px; margin-top: 14px; }
+.lesson-quiz-form { display: grid; gap: 12px; }
+.lesson-quiz-form > .button { justify-self: start; }
+.quiz-question { padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-control); overflow-wrap: anywhere; }
+.quiz-question fieldset { min-width: 0; }
+.quiz-question legend { margin-bottom: 8px; color: var(--text); font-weight: 650; }
+.quiz-options { display: grid; gap: 6px; }
+.quiz-options label { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px; padding: 7px; border-radius: var(--radius-control); }
+.quiz-options label:has(input:checked) { background: var(--elevated); }
+.quiz-options input { margin-top: 4px; appearance: auto; accent-color: var(--accent); }
+.quiz-feedback { display: grid; gap: 4px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+.quiz-citations { margin-top: 6px; }

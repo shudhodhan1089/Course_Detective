@@ -13,13 +13,15 @@ interface CourseGenerationView {
   error?: string
 }
 
-export function CourseDrafting({ courseId, lessonStatus, disabled, onRunningChange, onDraftSaved, onSessionExpired }: {
+export function CourseDrafting({ courseId, lessonStatus, disabled, onRunningChange, onDraftSaved, onSessionExpired, onConflict, refresh }: {
   courseId: string
   lessonStatus?: string
   disabled: boolean
   onRunningChange: (running: boolean) => void
   onDraftSaved: () => void
   onSessionExpired: () => void
+  onConflict: () => void
+  refresh: number
 }) {
   const [view, setView] = useState<CourseGenerationView>()
   const [loading, setLoading] = useState(true)
@@ -67,7 +69,7 @@ export function CourseDrafting({ courseId, lessonStatus, disabled, onRunningChan
       },
     ).finally(() => { if (active) setLoading(false) })
     return () => { active = false }
-  }, [courseId, lessonStatus, revision, onSessionExpired])
+  }, [courseId, lessonStatus, revision, onSessionExpired, refresh])
 
   useEffect(() => {
     if (!waiting || !Number.isFinite(retryMs)) return
@@ -95,7 +97,10 @@ export function CourseDrafting({ courseId, lessonStatus, disabled, onRunningChan
         setClock(Date.now())
         const advanced = updated.progress.ready > current.progress.ready
         if (advanced) onDraftSaved()
-        if (updated.error) setError(updated.error)
+        if (updated.error === "CONFLICT") {
+          onConflict()
+          setError("An unfinished draft may be blocking this course. Check the active draft above.")
+        } else if (updated.error) setError(updated.error)
         if (!advanced || updated.error || updated.progress.next?.waiting) break
         current = updated
       }

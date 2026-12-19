@@ -58,4 +58,6 @@ for migration in supabase/migrations/*.sql; do
     printf 'Applying %s\n' "$migration"
     sql -f "$migration" >/dev/null
 done
-sql -f tests/integration/generation-sql.sql
+for fixture in tests/integration/*-sql.sql; do
+    sql -f "$fixture"
+done

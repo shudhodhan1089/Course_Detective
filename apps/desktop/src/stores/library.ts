@@ -51,6 +51,8 @@ interface Library {
   status: "loading" | "ready" | "error"
   load: () => Promise<void>
   add: (input: NewCourse) => Promise<CourseDetail>
+  attachCaptions: (courseId: string, captionPath: string) => Promise<CourseDetail>
+  importSyncLayout: () => Promise<CourseDetail | null>
   open: (id: string) => Promise<CourseDetail>
   update: (id: string, change: Partial<Pick<CourseSummary, "pinned" | "archived">>) => Promise<CourseDetail>
   complete: (courseId: string, lessonId: string, completed: boolean) => Promise<CourseDetail>
@@ -92,6 +94,13 @@ export const useLibrary = create<Library>((set, get) => {
       keep(course)
       if (get().status !== "ready") await get().load()
       return course
+    },
+    async attachCaptions(courseId, captionPath) {
+      return keep(await invoke<CourseDetail>("attach_course_captions", { courseId, captionPath }))
+    },
+    async importSyncLayout() {
+      const course = await invoke<CourseDetail | null>("import_sync_layout")
+      return course ? keep(course) : null
     },
     open: (id) => invoke("get_course", { id }),
     async update(id, change) {

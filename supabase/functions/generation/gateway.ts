@@ -1,9 +1,23 @@
-import { generateLesson, GenerationError } from "./gemini.ts";
+import {
+  estimateTutorInputUnits,
+  generateLesson,
+  generateTutorAnswer,
+  GenerationError,
+} from "./gemini.ts";
 import {
   type GenerationDependencies,
   type Job,
   RouteError,
 } from "./handler.ts";
+import {
+  estimateVideoTutorUnits,
+  generateVideoTutorAnswer,
+  videoTutorSeconds,
+} from "./video-tutor.ts";
+import {
+  estimateVideoEvidenceUnits,
+  extractVideoEvidence,
+} from "./video-evidence.ts";
 
 type Env = (name: string) => string | undefined;
 const rpcErrors = [
@@ -53,10 +67,10 @@ function quota(value: string | undefined): number {
     : 0;
 }
 
-export function generationGateway(
+export function generationProjectGateway(
   env: Env,
   request: typeof fetch = fetch,
-): GenerationDependencies | null {
+) {
   const origin = projectOrigin(env("SUPABASE_URL"));
   const publishable = defaultKey(
     env,
@@ -76,13 +90,6 @@ export function generationGateway(
   if (!secret.startsWith("sb_secret_")) {
     serviceHeaders.authorization = `Bearer ${secret}`;
   }
-  const apiKey = env("COUSREDETECTIVE_GEMINI_API_KEY");
-  const rpm = quota(env("COUSREDETECTIVE_GEMINI_RPM"));
-  const tpm = quota(env("COUSREDETECTIVE_GEMINI_TPM"));
-  const rpd = quota(env("COUSREDETECTIVE_GEMINI_RPD"));
-  const enabled = env("COUSREDETECTIVE_GEMINI_BILLING_UNLINKED") === "true" &&
-    Boolean(apiKey && rpm && tpm && rpd);
-
   async function rpc<T>(name: string, args: Record<string, unknown>) {
     const response = await request(`${origin}/rest/v1/rpc/${name}`, {
       method: "POST",
@@ -100,8 +107,8 @@ export function generationGateway(
   }
 
   return {
-    enabled,
-    async authenticate(token) {
+    rpc,
+    async authenticate(token: string) {
       const response = await request(`${origin}/auth/v1/user`, {
         headers: { apikey: publishable, authorization: `Bearer ${token}` },
         redirect: "error",
@@ -114,6 +121,100 @@ export function generationGateway(
         ? user.id
         : null;
     },
+  };
+}
+
+export function generationGateway(
+  env: Env,
+  request: typeof fetch = fetch,
+): GenerationDependencies | null {
+  const project = generationProjectGateway(env, request);
+  if (!project) return null;
+  const { authenticate, rpc } = project;
+  const apiKey = env("COUSREDETECTIVE_GEMINI_API_KEY");
+  const rpm = quota(env("COUSREDETECTIVE_GEMINI_RPM"));
+  const tpm = quota(env("COUSREDETECTIVE_GEMINI_TPM"));
+  const rpd = quota(env("COUSREDETECTIVE_GEMINI_RPD"));
+  const enabled = env("COUSREDETECTIVE_GEMINI_BILLING_UNLINKED") === "true" &&
+    Boolean(apiKey && rpm && tpm && rpd);
+  const videoUsers = new Set(
+    (env("COUSREDETECTIVE_VIDEO_TUTOR_USERS") ?? "").split(",")
+      .map((value) => value.trim().toLowerCase())
+      .filter((value) =>
+        /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value)
+      ),
+  );
+  const videoTutorAllowed = (user: string) =>
+    enabled && videoUsers.has(user.toLowerCase());
+
+  async function withTutorLease<T>(
+    user: string,
+    units: number,
+    generate: () => Promise<T>,
+    videoSeconds?: number,
+  ): Promise<T> {
+    const video = videoSeconds !== undefined;
+    const reservation = await rpc<{ leaseId: string } | { retryAt: string }>(
+      video ? "reserve_video_tutor_request" : "reserve_tutor_request",
+      {
+        p_user_id: user,
+        p_rpm: rpm,
+        p_tpm: tpm,
+        p_rpd: rpd,
+        p_input_units: units,
+        ...(video ? { p_video_seconds: videoSeconds } : {}),
+      },
+    );
+    if (!("leaseId" in reservation)) {
+      const seconds = Math.ceil(
+        (Date.parse(reservation.retryAt) - Date.now()) / 1_000,
+      );
+      throw new RouteError(
+        "QUOTA_EXHAUSTED",
+        Number.isSafeInteger(seconds) ? Math.max(1, seconds) : undefined,
+      );
+    }
+    let retrySeconds = 0;
+    try {
+      return await generate();
+    } catch (error) {
+      if (error instanceof GenerationError) {
+        if (error.code === "QUOTA_EXHAUSTED") {
+          retrySeconds = Math.max(1, error.retryAfterSeconds ?? 60);
+        }
+        const failure = error.providerFailure;
+        if (failure) {
+          console.warn(JSON.stringify({
+            event: video ? "gemini_video_tutor_error" : "gemini_tutor_error",
+            ...failure,
+          }));
+          if (
+            video && failure.stage === "http" && !failure.googleReason &&
+            (failure.httpStatus === 404 ||
+              (failure.httpStatus === 400 &&
+                failure.googleStatus === "INVALID_ARGUMENT"))
+          ) {
+            throw new RouteError("VIDEO_UNAVAILABLE");
+          }
+        }
+      }
+      throw error;
+    } finally {
+      // Recheck the account before returning the transient answer.
+      await rpc<null>(
+        video ? "finish_video_tutor_request" : "finish_tutor_request",
+        {
+          p_user_id: user,
+          p_lease_id: reservation.leaseId,
+          p_retry_after_seconds: retrySeconds,
+        },
+      );
+    }
+  }
+
+  return {
+    authenticate,
+    enabled,
     create: (user, key, input) =>
       rpc<Job>("create_generation_job", {
         p_user_id: user,
@@ -122,6 +223,13 @@ export function generationGateway(
       }),
     read: (user, job) =>
       rpc<Job>("read_generation_job", { p_user_id: user, p_job_id: job }),
+    activeJob: async (user) => {
+      const { job } = await rpc<{ job: Job | null }>(
+        "read_active_generation_job",
+        { p_user_id: user },
+      );
+      return job;
+    },
     reserve: (user, job, units) =>
       rpc<{ job: Job; leaseId?: string }>("reserve_generation_step", {
         p_user_id: user,
@@ -155,6 +263,41 @@ export function generationGateway(
         }
         throw error;
       }
+    },
+    async tutor(user, input) {
+      if (!enabled || !apiKey) throw new RouteError("GENERATION_DISABLED");
+      return await withTutorLease(
+        user,
+        estimateTutorInputUnits(input),
+        () => generateTutorAnswer({ apiKey, input, fetcher: request }),
+      );
+    },
+    videoTutorAllowed,
+    async videoTutor(user, input) {
+      if (!apiKey || !videoTutorAllowed(user)) {
+        throw new RouteError("GENERATION_DISABLED");
+      }
+      const units = estimateVideoTutorUnits(input);
+      if (units > tpm) throw new RouteError("QUOTA_EXHAUSTED");
+      return await withTutorLease(
+        user,
+        units,
+        () => generateVideoTutorAnswer(apiKey, input, request),
+        videoTutorSeconds(input),
+      );
+    },
+    async videoEvidence(user, window) {
+      if (!apiKey || !videoTutorAllowed(user)) {
+        throw new RouteError("GENERATION_DISABLED");
+      }
+      const units = estimateVideoEvidenceUnits(window);
+      if (units > tpm) throw new RouteError("QUOTA_EXHAUSTED");
+      return await withTutorLease(
+        user,
+        units,
+        () => extractVideoEvidence(apiKey, window, request),
+        videoTutorSeconds(window),
+      );
     },
   };
 }

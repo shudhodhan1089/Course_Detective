@@ -1,0 +1,12 @@
+.lesson-notes { padding: clamp(15px, 2.1vw, 25px); }
+.lesson-notes > summary { cursor: pointer; color: var(--text); font-family: var(--font-heading); font-weight: 730; }
+.lesson-notes-body { display: grid; gap: 12px; margin-top: 14px; }
+.lesson-notes-body > .button { justify-self: start; }
+.lesson-note { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-control); }
+.lesson-note label { display: grid; gap: 4px; font-size: .85rem; font-weight: 650; }
+.lesson-note :is(textarea, input) { width: 100%; min-width: 0; padding: 8px; border: 1px solid var(--control-border); border-radius: var(--radius-control); background: var(--canvas); color: var(--text); }
+.lesson-note textarea { resize: vertical; font: inherit; font-weight: 400; }
+.lesson-note-bookmark, .lesson-note-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.lesson-note-bookmark input { max-width: 9rem; }
+.lesson-note-actions { align-items: center; font-size: .8rem; color: var(--muted); }
+.lesson-note-actions > span:first-child { margin-inline-end: auto; }

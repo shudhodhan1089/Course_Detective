@@ -1,6 +1,5 @@
 use std::fmt;
 use std::fs::File;
-use std::io::BufReader;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -9,18 +8,38 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 use uuid::Uuid;
 
-use crate::transcript::{self, Format, MAX_TIMESTAMP_MS};
+use crate::transcript::{Format, MAX_TIMESTAMP_MS};
 
+mod caption_import;
 mod chapters;
+mod course_export;
 mod course_generation;
+mod flashcards;
 mod generation;
+mod notes;
 mod outline;
+mod placement;
+mod quizzes;
+pub(crate) mod roadmaps;
+mod study_activity;
+pub(crate) mod sync;
+pub(crate) mod sync_layout;
+pub(crate) mod tutor;
+pub(crate) mod video_study;
 
+pub use course_export::CourseExportFormat;
 pub use course_generation::CourseGenerationProgress;
+pub use flashcards::{Flashcard, FlashcardRating};
+pub(crate) use generation::DraftLocation;
+pub(crate) use generation::MAX_EVIDENCE_BYTES;
+pub use notes::LessonNote;
 pub use outline::CourseOutline;
+pub use placement::{PlacementChapter, PlacementQuiz, PlacementResult};
+pub use quizzes::{LessonQuiz, QuizGrade};
+pub use study_activity::StudyActivity;
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 12;
 const MAX_LABEL_LENGTH: usize = 240;
 
 #[derive(Debug)]
@@ -146,6 +165,8 @@ pub struct GenerationCheckpoint {
     pub idempotency_key: String,
     pub job_id: Option<String>,
     pub include_context: bool,
+    pub include_quiz: bool,
+    pub video_evidence: bool,
 }
 
 impl Library {
@@ -175,6 +196,34 @@ impl Library {
         }
         if version < 3 {
             transaction.execute_batch(include_str!("../migrations/003_generation_context.sql"))?;
+        }
+        if version < 4 {
+            transaction.execute_batch(include_str!("../migrations/004_lesson_notes.sql"))?;
+        }
+        if version < 5 {
+            transaction.execute_batch(include_str!("../migrations/005_flashcards.sql"))?;
+        }
+        if version < 6 {
+            transaction.execute_batch(include_str!("../migrations/006_lesson_quizzes.sql"))?;
+        }
+        if version < 7 {
+            transaction.execute_batch(include_str!("../migrations/007_tutor_evidence.sql"))?;
+        }
+        if version < 8 {
+            transaction.execute_batch(include_str!("../migrations/008_placement.sql"))?;
+        }
+        if version < 9 {
+            transaction.execute_batch(include_str!("../migrations/009_roadmaps.sql"))?;
+        }
+        if version < 10 {
+            transaction.execute_batch(include_str!("../migrations/010_study_time.sql"))?;
+        }
+        if version < 11 {
+            transaction.execute_batch(include_str!("../migrations/011_sync.sql"))?;
+        }
+        if version < 12 {
+            transaction
+                .execute_batch(include_str!("../migrations/012_video_study_evidence.sql"))?;
             transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         transaction.commit()?;
@@ -250,26 +299,7 @@ impl Library {
             params![source_id, course_id, video_id, youtube_url, creator, captions.as_ref().map(|track| track.format.as_str())],
         )?;
         if let Some(track) = captions {
-            let mut insert = transaction.prepare(
-                "INSERT INTO evidence_cues (source_id, position, original_cue_id, start_ms, end_ms, text)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            )?;
-            let mut position = 0_i64;
-            transcript::parse(BufReader::new(track.file), track.format, |cue| {
-                if let Some(planner) = &mut planner {
-                    planner.push(&cue)?;
-                }
-                position += 1;
-                insert.execute(params![
-                    source_id,
-                    position,
-                    cue.original_id,
-                    cue.start_ms,
-                    cue.end_ms,
-                    cue.text
-                ])?;
-                Ok::<(), LibraryError>(())
-            })?;
+            caption_import::insert_captions(&transaction, &source_id, track, planner.as_mut())?;
         }
 
         let chapters = match planner {
@@ -497,7 +527,7 @@ fn seconds(milliseconds: i64) -> f64 {
     milliseconds as f64 / 1_000.0
 }
 
-fn youtube_video_id(input: &str) -> Result<String> {
+pub(crate) fn youtube_video_id(input: &str) -> Result<String> {
     let invalid = "Enter a valid YouTube watch or Shorts URL.";
     let playlist = "Open the playlist in YouTube and select a video to import.";
     let url = Url::parse(input.trim()).map_err(|_| invalid)?;

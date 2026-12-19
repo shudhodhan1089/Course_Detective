@@ -1,0 +1,14 @@
+.chapter-flashcards { padding: clamp(15px, 2.1vw, 25px); }
+.chapter-flashcards summary { cursor: pointer; color: var(--text); font-family: var(--font-heading); font-weight: 730; }
+.chapter-flashcards-body { display: grid; gap: 12px; margin-top: 14px; }
+.chapter-flashcards-body > .button { justify-self: start; }
+.flashcard-review, .flashcard-editor { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-control); }
+.flashcard-review > .button { justify-self: start; }
+.flashcard-front, .flashcard-answer { white-space: pre-wrap; overflow-wrap: anywhere; }
+.flashcard-front { color: var(--text); font-weight: 650; }
+.flashcard-answer { padding-top: 8px; border-top: 1px solid var(--border); }
+.flashcard-editor label { display: grid; gap: 4px; font-size: .85rem; font-weight: 650; }
+.flashcard-editor textarea { width: 100%; min-width: 0; padding: 8px; resize: vertical; border: 1px solid var(--control-border); border-radius: var(--radius-control); background: var(--canvas); color: var(--text); font: inherit; }
+.flashcard-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.flashcard-management ul { display: grid; gap: 8px; margin-top: 8px; }
+.flashcard-management li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; align-items: center; padding: 8px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }

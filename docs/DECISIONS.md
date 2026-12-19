@@ -108,3 +108,119 @@ New course-run jobs can include up to three cues and 30 seconds from each contig
 SQLite v3 records the format at checkpoint creation. Legacy queued keys keep their original body shape. New contextual keys require course-wide consent even when recovering a creation that may already have reached the server. The client negotiates the capability once per signed-in session and uses the legacy format with an older server. This change uses the existing Supabase schema and quota reservation.
 
 All 28 Rust and 27 Node tests, Deno checks, Clippy, the disposable PostgreSQL suite, browser regressions and the macOS bundle passed. The Windows verifier simulation passed on macOS. The hosted Edge Function update, two-chapter live test and latest native Windows build are pending. Verification used zero live Gemini requests. [Live test steps](../supabase/README.md#verify-course-generation-with-neighboring-context)
+
+## 2026-12-14 · Windows verification and offline chapter notes
+
+The supplied `verification-2.log` confirms the neighboring-context build on Windows x64. All 27 Node and 28 Rust tests passed and the verifier built the unsigned NSIS installer and recorded its final PASS. The hosted two-chapter test still needs separate evidence.
+
+Added private Markdown notes and bounded timestamp bookmarks in SQLite v4 and the desktop lesson workspace. Autosave writes in order and keeps only the latest pending change per note. The browser fixture verified offline creation, navigation during a pending write, reopen, bounded replay and delete confirmation. Native tests verified course and lesson scoping, invalid input preservation, note deletion and migration from v3 with existing progress and generation checkpoints. All 31 Rust and 27 Node tests and Clippy passed. This work used no Gemini quota.
+
+## 2026-12-14 · Offline chapter flashcards
+
+The operator confirmed that lesson notes work offline on macOS. SQLite v5 adds chapter-scoped flashcards and review events. **Again** schedules a ten-minute revisit and resets the interval. **Remembered** advances through 1, 3, 7, 14, 30 and 60 days. A revision check and transaction reject duplicate reviews, and changed card text makes the card due immediately. The upgrade preserves notes and progress.
+
+All 34 Rust and 27 Node tests and Clippy passed. The browser fixtures verified creating, editing, reviewing and deleting cards offline, preserving the due schedule after reopen, chapter isolation, and the offline notes workflow. The new build still needs native Windows verification. The hosted two-chapter check remains open. No Gemini requests were used.
+
+## 2026-12-14 · Evidence-linked quizzes and study activity
+
+The operator verified flashcards while online. New chapter drafts can include quizzes in the same Gemini request after capability negotiation. Both Edge and native validation check that each cited caption belongs to the chapter. The original request format is retained for existing generation checkpoints.
+
+SQLite v6 preserves notes, cards and older jobs. It saves quiz attempts idempotently and grades them offline. The v3 migration fixture now seeds the original schema before reopening it through the upgrade path. Study activity uses saved chapter completion, quiz attempts, flashcard reviews and due dates.
+
+The 30 Node tests, Deno checks and disposable PostgreSQL checks passed. Browser fixtures verified offline grading, saved results, retakes, timestamp replay after reconnection and updated study counts. The hosted two-chapter and quiz checks and the latest Windows verification are open. This implementation used no live Gemini quota.
+
+## 2026-12-14 · Local course export
+
+Phase 4 starts with an offline export of a single course. Markdown includes chapter links for Obsidian, and versioned JSON includes quiz attempts and flashcard review history. The export keeps source timestamps and local study material. It excludes cloud identifiers and raw transcripts. The desktop uses a native save dialog and writes atomically to a new filename.
+
+The integrated suite passed all 42 Rust tests, including export ordering, scope and preservation of existing files. The frontend build and macOS debug bundle passed. A browser fixture verified the export menu and native command arguments. The native save dialog still needs interactive verification. Opt-in sync, conflict recovery and automated account expiry remain open.
+
+## 2026-12-14 · Lesson tutor, account retention and Windows verification
+
+The tutor uses SQLite v7 full-text search to retrieve up to eight relevant captions from the selected chapter. Each request needs new consent. Native and Edge validation limit citations to those captions. Tutor reservations share the generation quota and concurrency limits and apply an additional ten-request daily allowance per learner. Account expiry and lease checks run before the server can return an answer. Tutor text is transient.
+
+The account status read leaves activity unchanged. An eligible learner can renew explicitly. The database rejects private operations after 30 days of inactivity or an accepted deletion request. The hourly worker clears private cloud data and Auth identities and retries cleanup failures. The desktop exposes the warning, renewal and deletion confirmation. Existing local study material remains readable during and after cloud expiry.
+
+The updated Windows verifier discovers new tests and writes an outcome summary alongside its detailed log. Five simulated runs verified normal startup, a no-launch installer build, playback reporting and both failure paths. Hosted and interactive outcomes have separate status fields.
+
+All 44 Rust and 37 Node tests, formatting and lint checks, disposable PostgreSQL assertions and the arm64 macOS debug bundle passed. Browser fixtures verified tutor consent, timestamp replay, offline gating and account deletion confirmation with the local course still visible. The hosted tutor and scheduled cleanup, real Windows run, opt-in sync and restore remain open. Verification used zero live Gemini calls.
+
+## 2026-12-15 · Duration-based chapters and later caption import
+
+Pasting a YouTube link starts the duration workflow for a new course. The three, six and nine chapter presets divide integer milliseconds, carry rounding forward and end exactly at the selected duration. Editing an interior boundary changes the adjacent chapters together. Manual times and caption-based planning remain available.
+
+The optional source lookup uses the official YouTube Data API through a Free Edge Function with a restricted server-side key. The app is configured with the public project reference at build time and sends only the validated video ID. Missing configuration, unavailable metadata and quota errors leave manual duration available. The metadata contract and fallback passed fixtures. Enabling the live endpoint and verifying it in a packaged app remain open. No live provider calls, deploy or billing changes were made. [YouTube Data API](https://developers.google.com/youtube/data/reference/rest/v3/videos/list)
+
+An existing link-only course can now import its first authorized caption track without changing its lessons. SQLite imports captions and publishes the new track in one transaction. A malformed cue rolls back the track and an existing track cannot be replaced through this action.
+
+## 2026-12-15 · Offline study schedule
+
+The course outline now forecasts watch, reading and revision sessions from actual remaining chapters, chosen weekdays and a daily time budget. It saves planning preferences locally by course. Reopening after missed days reschedules incomplete work. The playback speed is an estimate. The feature uses chapter completion and does not measure elapsed study time.
+
+All 47 Rust and 49 Node tests, Rust lint and formatting, the Deno metadata checks and the arm64 macOS debug bundle passed. Browser fixtures verified automatic suggestions, offline manual duration, edited contiguous ranges, importing captions after save, and schedule recalculation. The one-command Windows verifier picks up the new suites. A native Windows run and the Phase 3 hosted checks are still pending.
+
+## 2026-12-18 · Phase 3 verification and release build workflow
+
+The operator confirmed the original duration splitter. Added 4-, 5- and 7-chapter presets and tested all six choices. Placement grades existing saved questions offline and records mastery separately from completion. Roadmaps store ordered courses and prerequisites. Study activity records foreground interaction time in idempotent local sessions. It pauses on blur or idle and does not measure separate-player video time.
+
+Rebuilt the tutor migration fixture from the original v6 SQL so it tests a real upgrade rather than setting an old version on a newer schema. The planner suite now covers 10 minutes, 2 hours, 10 hours and 100 hours. The final Windows mode simulates all prerequisite/test stages and release installer discovery. It reports a SHA-256 and keeps hosted and interactive validation pending for the final Windows run.
+
+## 2026-12-18 · Opt-in sync and restore
+
+The Supabase endpoint uses profile locks, epochs, idempotency receipts, tombstones and a shared storage budget. SQLite keeps unsent edits separate from frozen requests and commits each received page with its cursor. Consent binds the device to a specific cloud account. Pausing sync leaves local material and queued edits available. A new identity requires explicit consent to re-upload local notes and progress.
+
+Portable course layout files carry course and chapter UUIDs, titles and timestamps. Import is additive and rejects conflicting IDs. A second device can apply waiting sync records after importing the matching layout. Notes and completion travel through sync.
+
+All 58 Rust and 55 Node tests, Rust formatting and Clippy, Deno checks, disposable PostgreSQL assertions and the arm64 macOS debug bundle passed. Browser fixtures covered expanded splits, placement, roadmaps, active study display, sync consent and pause, the layout menu, scheduling, quota resume, tutor, notes and quizzes. The Windows release verifier simulation passed. Hosted Phase 3 generation, live sync and expiry, and native picker and final Windows acceptance remain open. No live provider quota was used.
+
+## 2026-12-18 · Hosted macOS acceptance guide
+
+Documented deployment, a two-chapter Sintel test, sync conflicts, the 25-day warning, 30-day expiry, scheduled cleanup, and explicit restore. Verified the selected Sintel chapter ranges contain 10 and 5 cues. The final Windows verifier now links to the guide in its log and summary. The release-mode simulation passed with hosted acceptance still marked pending. [macOS checklist](macos-phase-3-4-acceptance.md)
+
+## 2026-12-18 · Managed accounts and active draft recovery
+
+A read-only check confirmed that the reported generation conflict coincided with an earlier queued draft under the same account. The new authenticated endpoint finds a learner's active draft without returning captions. The app can open its chapter when the checkpoint exists on the device or cancel the job after confirmation. The hosted check showed that the recovery migration still needs deployment.
+
+Managed builds read the public project configuration at packaging time. Their account form accepts email and password, and account creation waits for the learner to confirm their email before signing in. The Windows release verifier checks for managed build configuration and passed its release-mode simulation. Read-only checks confirmed the existing Free test project's Auth endpoint responds and allows email signup. Public email delivery remains unverified.
+
+The initial verification passed 61 Rust tests, 57 Node tests, lint and type checks, disposable PostgreSQL assertions, the managed macOS release build, and browser fixtures for account setup and active-draft recovery. The account browser fixture used simulated signup and confirmed cancellation. The hosted recovery rollout and final Windows installer test remain open. [Release checklist](managed-cloud-release.md)
+
+## 2026-12-18 · YouTube link-only Ask Tutor feasibility
+
+Google documents public YouTube URLs as a no-charge Gemini preview and lists audio and video support for Gemini 3.5 Flash-Lite. Added a one-request developer probe using the Interactions API with the URL as a video input, stateless requests and bounded answers. All 60 Node tests passed, including three new fixtures for request shape, Free-project attestation, quota handling and timestamp bounds. The Windows verifier discovers the new tests automatically. The CLI also returned the expected blocked status without a key. Fixtures cannot establish video understanding or timestamp accuracy. [Gemini video inputs](https://aistudio.google.com/docs/video-understanding#youtube)
+
+AI Studio required sign-in and the local process had no Gemini smoke key. A candidate with initially unavailable player captions showed captions during playback and was rejected. Browser audio review was unavailable in this session. The playback comparison remains open. Phase 4 records the acceptance checklist and the follow-on plan to reuse validated chapter evidence for tutoring, lessons, quizzes and placement. Provider audience eligibility, data usage and current Free limits gate rollout. [Project evidence note](../knowledge/Source%20evidence%20and%20video%20playback.md#youtube-link-analysis-without-caption-upload)
+
+### Hosted follow-up
+
+The operator signed in and approved a temporary probe when browser control became unavailable. Supabase already had the Gemini key and unlinked-billing flag. No YouTube Data API key was configured. Deployed a single short-lived function with an expiring probe token. An unauthenticated invocation returned `404` and an authorized non-POST preflight returned `405`. The one authenticated POST returned a result from Gemini 3.5 Flash-Lite. Deletion succeeded and a fresh function list confirmed only the existing `account`, `generation` and `sync` versions remained.
+
+The input was NASA's 56-second Mars 2020 launch poll as a video URI, with three questions and no supplied caption text. Gemini returned the 10% weather-violation chance at 0:09 and the mission manager's go at 0:47. It declined the unsupported soil-temperature question. The corresponding original broadcast transcript cue starts are 36.57 seconds apart, against 38 seconds in the response. Absolute offsets on the short clip, the absence of its caption track and any burned-in text remain unverified. The URL-only Ask Tutor release gate stays open. [Short clip](https://www.youtube.com/watch?v=KKuYKc4x5xc) · [Original broadcast cues](https://commons.wikimedia.org/wiki/TimedText:Watch_NASA%27s_Perseverance_Rover_Launch_to_Mars!_(2020-07-30).webm.en-jket-87f4cc.srt)
+
+## Link-only Ask Tutor preview
+
+The operator confirmed that the NASA short had no captions and that the reported timestamps played the two statements. Implemented a managed preview for allowlisted Supabase Auth accounts with unlinked Gemini billing. The native client uses the saved link and chapter bounds. One stateless Gemini request processes up to two minutes, with an explicit consent step and no media download or question storage. Existing caption courses continue using their local evidence. The database reserves the shared Free request and token quotas plus a project video-window budget. Provider quota responses hold all video requests until the retry time.
+
+The approved Free development deployment included the pending active-draft read migration required by the updated generation function and the new video quota migration. The first live clipped reply had two correct facts but returned a late weather timestamp. The retest used evidence points with a short lead-in and trailing replay time. Its ranges 0:05–0:16.528 and 0:40.858–0:54.858 both covered the previously verified moments in the NASA clip. Verified that the hosted capability disappeared after the test allowlist was unset, and that the disposable Auth identity, its tutor quota row and the temporary helper were removed. [Preview setup](../supabase/README.md#link-only-tutor-preview)
+
+Passed 63 Node tests, 62 Rust tests, Rust formatting and Clippy, Deno checks, the PostgreSQL fixture suite and local desktop UI fixtures for link-only and caption Tutor. Built the managed macOS arm64 debug bundle with both Tutor IPC permissions. Replaced its incomplete bundle signature with a local ad-hoc signature and verified it with `codesign --verify --deep --strict`. The hosted request and local UI fixture are separate checks. The final Windows installer run and release enrollment are still open.
+
+### Operator preview access
+
+Enrolled only the operator's existing confirmed test account on the Free development project. Read-back verified the single-account allowlist, the unlinked Gemini billing setting, the installed video quota RPC and JWT verification on the generation function. Installed macOS testing remains pending. The rehearsal uses the uncaptioned NASA launch-poll clip as a single chapter from 0:05 to 0:55.
+
+## Link-only drafts and quizzes · local preview
+
+The operator passed Ask Tutor on the installed Mac app with both answers and replay ranges. The second account in the screenshot had authenticated successfully and was outside the existing preview allowlist. With the operator's approval, verified both accounts were active, appended the second ID and read back the exact two-account setting. Gemini billing remains unlinked.
+
+Implemented video evidence extraction through the shared Free video reservation. SQLite migration 12 keeps one stable video window per chapter separate from imported transcripts. Draft checkpoints preserve their evidence type, including after captions are attached. The existing lesson and quiz workflow reuses the selected evidence and its replay links. Quiz grading and exports keep working without cloud access. The hosted Tutor function remains on its verified release. The new drafts and quizzes require an approved deployment and a real Free Gemini acceptance run.
+
+Passed 65 Node tests, 63 Rust tests, Deno checks, Clippy and the frontend build. Local UI fixtures covered analysis consent, draft queueing, AI-derived citation replay and offline quiz grading, plus both existing Ask Tutor modes. The SQLite fixture confirmed that attaching captions preserves a queued video's evidence provenance and that the saved draft and graded quiz reopen and export correctly.
+
+### Hosted link-only draft and quiz acceptance
+
+Deployed the JWT-verified `generation` function to the existing Free test project using the installed video quota migration. The run used one Gemini video request for 0:05–0:55 of the uncaptioned NASA launch poll and one Gemini text request for the draft and quiz. Verified the Free configuration before and after the trial. The hosted job reached `ready` on its first generation attempt and remained ready on read-back.
+
+Saved the live response in a temporary native SQLite library with no caption cues. The draft had two sections and eight in-window citations. The weather and mission manager references covered the previously confirmed 0:09 and 0:47 moments. The launch broadcast supported all three quiz answers. Reopened the library with no cloud calls and verified 3/3 and 2/3 on separate attempts. The desktop interface fixture passed analysis, draft, replay controls and offline grading. Built and verified the ad-hoc-signed managed macOS arm64 app. Interactive macOS playback and placement acceptance are pending. [Launch broadcast transcript](https://www.techbriefs.com/component/content/article/37333-watch-live-the-mars-2020-perseverance-launch) · [macOS checklist](macos-phase-3-4-acceptance.md#5-link-only-draft-and-quiz-on-macos)
+
+The test checked access before and after temporary enrollment. Restored and verified the two-account allowlist, removed the disposable identity and test helper, and confirmed Auth, profile, generation-job and per-user tutor rows were gone.

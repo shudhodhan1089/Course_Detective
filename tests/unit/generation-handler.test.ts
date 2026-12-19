@@ -88,7 +88,104 @@ test("anonymous calls do not reach the job store", async () => {
   deepStrictEqual(await response.json(), { error: { code: "AUTH_REQUIRED" } });
 });
 
-test("chapter context capability is authenticated and does not need generation enabled", async () => {
+test("video-derived drafts require preview access before enqueueing or spending quota", async () => {
+  const fromVideo = {
+    ...input,
+    evidenceOrigin: "video",
+    includeQuiz: true,
+  } as const;
+  let created = 0;
+  let reserved = 0;
+  let approved = false;
+  const handle = generationHandler(deps({
+    videoTutorAllowed: (owner) => owner === user && approved,
+    create: (owner, _, value) => {
+      equal(owner, user);
+      deepStrictEqual(value, fromVideo);
+      created++;
+      return Promise.resolve({ ...queued, input: value });
+    },
+    read: () => Promise.resolve({ ...queued, input: fromVideo }),
+    reserve: () => {
+      reserved++;
+      return deps().reserve(user, jobId, 1);
+    },
+  }));
+  const request = (input: unknown) =>
+    call("", "POST", { idempotencyKey: lease, input });
+  equal((await handle(request(fromVideo))).status, 503);
+  equal((await handle(call(`/${jobId}/step`))).status, 503);
+  equal(created, 0);
+  equal(reserved, 0);
+  approved = true;
+  equal((await handle(request({ ...fromVideo, context: {} }))).status, 400);
+  equal((await handle(request(fromVideo))).status, 200);
+  equal((await handle(call(`/${jobId}/step`))).status, 200);
+  equal(created, 1);
+  equal(reserved, 1);
+});
+
+test("active draft lookup uses the authenticated owner and exposes only job status", async () => {
+  const retryAt = "2026-12-18T12:15:00.000Z";
+  let reads = 0;
+  const unexpected = () => Promise.reject(new Error("unexpected job action"));
+  const handle = generationHandler(deps({
+    enabled: false,
+    create: unexpected,
+    read: unexpected,
+    cancel: unexpected,
+    activeJob: (owner) => {
+      equal(owner, user);
+      return Promise.resolve(
+        ++reads === 1 ? { ...queued, status: "paused_quota", retryAt } : null,
+      );
+    },
+  }));
+
+  const denied = await handle(call("/active", "GET", undefined, false));
+  equal(denied.status, 401);
+  const wrongMethod = await handle(call("/active", "POST", {}));
+  equal(wrongMethod.status, 405);
+  equal(wrongMethod.headers.get("allow"), "GET");
+  const existing = await handle(call("/active", "GET"));
+  equal(existing.status, 200);
+  equal(existing.headers.get("cache-control"), "no-store");
+  deepStrictEqual(await existing.json(), {
+    job: {
+      id: jobId,
+      status: "paused_quota",
+      result: null,
+      retryAt,
+      attempts: 0,
+    },
+  });
+  const missing = await handle(
+    new Request("https://example.invalid/generation/jobs/active", {
+      headers: { authorization: "Bearer sample.access.token" },
+    }),
+  );
+  equal(missing.status, 200);
+  deepStrictEqual(await missing.json(), { job: null });
+  equal(reads, 2);
+
+  const capability = await handle(
+    new Request(prefix.replace(/\/jobs$/, "/capabilities"), {
+      headers: { authorization: "Bearer sample.access.token" },
+    }),
+  );
+  equal((await capability.json()).activeJobV1, true);
+});
+
+test("expired accounts cannot recover a blocking draft", async () => {
+  const handle = generationHandler(deps({
+    activeJob: () => Promise.reject(new RouteError("EXPIRED")),
+  }));
+  const response = await handle(call("/active", "GET"));
+  equal(response.status, 403);
+  deepStrictEqual(await response.json(), { error: { code: "EXPIRED" } });
+});
+
+test("generation capabilities are authenticated and do not need generation enabled", async () => {
   let authentications = 0;
   const unexpected = () => Promise.reject(new Error("unexpected job access"));
   const handle = generationHandler(deps({
@@ -115,7 +212,10 @@ test("chapter context capability is authenticated and does not need generation e
     const response = await handle(new Request(url, { headers }));
     equal(response.status, 200);
     equal(response.headers.get("cache-control"), "no-store");
-    deepStrictEqual(await response.json(), { chapterContextV1: true });
+    deepStrictEqual(await response.json(), {
+      chapterContextV1: true,
+      chapterQuizV1: true,
+    });
     const wrongMethod = await handle(
       new Request(url, { method: "POST", headers }),
     );
@@ -125,7 +225,7 @@ test("chapter context capability is authenticated and does not need generation e
   equal(authentications, 2);
 });
 
-test("create stores authenticated chapter context while keeping it out of the response", async () => {
+test("create stores authenticated chapter context and quiz opt-in without exposing input", async () => {
   const contextualInput = {
     ...input,
     context: {
@@ -137,6 +237,7 @@ test("create stores authenticated chapter context while keeping it out of the re
       }],
       after: [],
     },
+    includeQuiz: true,
   };
   const handle = generationHandler(deps({
     create: (owner, key, data) => {
@@ -308,6 +409,10 @@ test("gateway sends the user token only to Auth and bounds service access to thi
     }
     equal(headers.get("apikey"), "sb_secret_test");
     equal(headers.has("authorization"), false);
+    if (url.endsWith("/rest/v1/rpc/read_active_generation_job")) {
+      deepStrictEqual(JSON.parse(String(options?.body)), { p_user_id: user });
+      return Promise.resolve(Response.json({ job: null }));
+    }
     deepStrictEqual(JSON.parse(String(options?.body)), {
       p_user_id: user,
       p_job_id: jobId,
@@ -316,11 +421,17 @@ test("gateway sends the user token only to Auth and bounds service access to thi
   });
   if (!gateway) throw new Error("expected gateway");
   equal(gateway.enabled, false);
-  const response = await generationHandler(gateway)(call(`/${jobId}`, "GET"));
+  const handle = generationHandler(gateway);
+  const response = await handle(call(`/${jobId}`, "GET"));
   equal(response.status, 200);
+  const active = await handle(call("/active", "GET"));
+  equal(active.status, 200);
+  deepStrictEqual(await active.json(), { job: null });
   deepStrictEqual(endpoints, [
     env.SUPABASE_URL + "/auth/v1/user",
     env.SUPABASE_URL + "/rest/v1/rpc/read_generation_job",
+    env.SUPABASE_URL + "/auth/v1/user",
+    env.SUPABASE_URL + "/rest/v1/rpc/read_active_generation_job",
   ]);
   equal(
     generationGateway((key) =>

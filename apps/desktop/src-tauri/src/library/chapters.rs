@@ -100,7 +100,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plans_a_hundred_hours_of_streamed_cues_with_bounded_windows() {
+    fn plans_short_and_long_sources_with_bounded_windows() {
+        for minutes in [10, 120, 600, 6_000] {
+            check_duration(minutes * 60_000);
+        }
+    }
+
+    fn check_duration(duration_ms: i64) {
         let mut planner = ChapterPlanner::default();
         let mut cue = Cue {
             original_id: None,
@@ -108,7 +114,6 @@ mod tests {
             end_ms: 1_000,
             text: String::from("A short caption."),
         };
-        let duration_ms = 100 * 3_600_000_i64;
         for second in 0..duration_ms / 1_000 {
             cue.start_ms = second * 1_000;
             cue.end_ms = cue.start_ms + 1_000;

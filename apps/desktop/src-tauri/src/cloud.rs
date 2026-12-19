@@ -17,10 +17,23 @@ use tauri::State;
 use url::Url;
 use uuid::Uuid;
 
-use crate::library::{CourseGenerationProgress, Library, LibraryError};
+use crate::library::{
+    tutor::{TutorReply, VideoTutorReply},
+    video_study::StudyWindow,
+    CourseGenerationProgress, Library, LibraryError, MAX_EVIDENCE_BYTES,
+};
+
+pub mod account;
+mod managed_auth;
+pub mod recovery;
+pub mod sync;
 
 const JOBS_PATH: &str = "/functions/v1/generation/jobs";
 const CAPABILITIES_PATH: &str = "/functions/v1/generation/capabilities";
+const TUTOR_PATH: &str = "/functions/v1/generation/tutor";
+const VIDEO_TUTOR_PATH: &str = "/functions/v1/generation/tutor/video";
+const VIDEO_EVIDENCE_PATH: &str = "/functions/v1/generation/video-evidence";
+const QUIZ_FLAG_BYTES: usize = ",\"includeQuiz\":true".len();
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 const MAX_RESPONSE_BYTES: usize = 288 * 1024;
 const MAX_AUTH_RESPONSE_BYTES: usize = 32 * 1024;
@@ -32,13 +45,14 @@ pub struct CloudState {
     client: Client,
     session: Mutex<SessionState>,
     course_step_running: AtomicBool,
+    sync_running: AtomicBool,
 }
 
 #[derive(Default)]
 struct SessionState {
     revision: u64,
     active: Option<Arc<Session>>,
-    chapter_context_v1: Option<bool>,
+    generation_capabilities: Option<GenerationCapabilities>,
 }
 
 struct Session {
@@ -97,10 +111,14 @@ struct GenerationOptions {
     course_session_revision: Option<u64>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 struct GenerationCapabilities {
     chapter_context_v1: bool,
+    chapter_quiz_v1: bool,
+    tutor_v1: bool,
+    video_tutor_v1: bool,
+    video_evidence_v1: bool,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -165,6 +183,7 @@ impl CloudState {
             client: transport_builder().https_only(true).build()?,
             session: Mutex::new(SessionState::default()),
             course_step_running: AtomicBool::new(false),
+            sync_running: AtomicBool::new(false),
         })
     }
 
@@ -192,18 +211,18 @@ impl CloudState {
         Ok(())
     }
 
-    async fn chapter_context_supported(
+    async fn generation_capabilities(
         &self,
         revision: u64,
         session: &Session,
-    ) -> Result<bool, String> {
+    ) -> Result<GenerationCapabilities, String> {
         self.confirm_session(revision)?;
         {
             let state = self.lock_session()?;
             if state.revision != revision {
                 return Err(SIGN_IN_AGAIN.to_owned());
             }
-            if let Some(supported) = state.chapter_context_v1 {
+            if let Some(supported) = state.generation_capabilities {
                 return Ok(supported);
             }
         }
@@ -216,7 +235,7 @@ impl CloudState {
         )
         .await?;
         let supported = match response.status() {
-            StatusCode::NOT_FOUND => false,
+            StatusCode::NOT_FOUND => GenerationCapabilities::default(),
             StatusCode::UNAUTHORIZED => {
                 let mut state = self.lock_session()?;
                 if state.revision == revision {
@@ -228,12 +247,10 @@ impl CloudState {
                 let body = read_bounded(response, 1024).await?;
                 serde_json::from_slice::<GenerationCapabilities>(&body)
                     .map_err(|_| INVALID_RESPONSE.to_owned())?
-                    .chapter_context_v1
             }
             _ => {
                 return Err(
-                    "Could not check whether the cloud project supports chapter context."
-                        .to_owned(),
+                    "Could not check the cloud project's generation capabilities.".to_owned(),
                 )
             }
         };
@@ -242,7 +259,7 @@ impl CloudState {
         if state.revision != revision {
             return Err(SIGN_IN_AGAIN.to_owned());
         }
-        state.chapter_context_v1 = Some(supported);
+        state.generation_capabilities = Some(supported);
         Ok(supported)
     }
 }
@@ -259,7 +276,7 @@ impl SessionState {
     fn clear(&mut self) -> u64 {
         self.revision = self.revision.wrapping_add(1);
         self.active = None;
-        self.chapter_context_v1 = None;
+        self.generation_capabilities = None;
         self.revision
     }
 }
@@ -283,56 +300,301 @@ pub async fn cloud_sign_in(
     cloud: State<'_, CloudState>,
     input: SignInInput,
 ) -> Result<SessionView, String> {
+    if cloud_connection_mode() != "developer" {
+        return Err("Use your CousreDetective account to sign in.".to_owned());
+    }
     let project = project_url(&input.project_url)?;
     let key = publishable_key(&input.publishable_key)?;
-    let email = input.email.trim();
-    if !valid_email(email) || input.password.is_empty() || input.password.len() > 1024 {
-        return Err("Enter the email and password for your cloud account.".to_owned());
-    }
+    managed_auth::sign_in(&cloud, project, key, &input.email, &input.password).await
+}
 
-    let credentials = json!({ "email": email, "password": input.password });
-    let mut endpoint = endpoint(&project, "/auth/v1/token");
-    endpoint.set_query(Some("grant_type=password"));
-    let revision = cloud.lock_session()?.clear();
-    let response = send_json(
-        cloud
-            .client
-            .post(endpoint)
-            .header("apikey", key.clone())
-            .timeout(Duration::from_secs(15)),
-        Some(&credentials),
-    )
-    .await?;
+#[tauri::command]
+pub fn cloud_connection_mode() -> &'static str {
+    if managed_auth::configured().is_ok() {
+        "managed"
+    } else if cfg!(debug_assertions) {
+        "developer"
+    } else {
+        "unavailable"
+    }
+}
 
-    if response.status().is_redirection() {
-        return Err("The cloud tried to redirect sign-in. Check the project URL.".to_owned());
-    }
-    if response.status() == StatusCode::TOO_MANY_REQUESTS {
-        return Err("Cloud sign-in is rate limited. Try again later.".to_owned());
-    }
-    if [400, 401, 403, 422].contains(&response.status().as_u16()) {
-        return Err("Cloud sign-in failed. Check the project and account details.".to_owned());
-    }
-    if !response.status().is_success() {
-        return Err("Cloud sign-in is unavailable. Try again later.".to_owned());
-    }
+#[tauri::command]
+pub async fn cloud_sign_in_managed(
+    cloud: State<'_, CloudState>,
+    email: String,
+    password: String,
+) -> Result<SessionView, String> {
+    let (project, key) = managed_auth::configured()?;
+    managed_auth::sign_in(&cloud, project, key, &email, &password).await
+}
 
-    let body = read_bounded(response, MAX_AUTH_RESPONSE_BYTES).await?;
-    let auth: AuthReply = serde_json::from_slice(&body).map_err(|_| INVALID_RESPONSE.to_owned())?;
-    let session = session_from_auth(project, key, auth)?;
-    let view = session.view();
-    let mut state = cloud.lock_session()?;
-    if state.revision != revision {
-        return Err("This sign-in was replaced by a more recent action.".to_owned());
-    }
-    state.active = Some(Arc::new(session));
-    Ok(view)
+#[tauri::command]
+pub async fn cloud_sign_up_managed(
+    cloud: State<'_, CloudState>,
+    email: String,
+    password: String,
+) -> Result<(), String> {
+    let (project, key) = managed_auth::configured()?;
+    managed_auth::sign_up(&cloud, &project, &key, &email, &password).await
 }
 
 #[tauri::command]
 pub fn cloud_sign_out(cloud: State<'_, CloudState>) -> Result<(), String> {
     cloud.lock_session()?.clear();
     Ok(())
+}
+
+#[tauri::command]
+pub async fn lesson_tutor_available(cloud: State<'_, CloudState>) -> Result<bool, String> {
+    let (revision, session) = cloud.current()?;
+    let Some(session) = session else {
+        return Ok(false);
+    };
+    Ok(cloud
+        .generation_capabilities(revision, &session)
+        .await?
+        .tutor_v1)
+}
+
+#[tauri::command]
+pub async fn video_tutor_available(cloud: State<'_, CloudState>) -> Result<bool, String> {
+    let (revision, session) = cloud.current()?;
+    let Some(session) = session else {
+        return Ok(false);
+    };
+    Ok(cloud
+        .generation_capabilities(revision, &session)
+        .await?
+        .video_tutor_v1)
+}
+
+#[tauri::command]
+pub async fn video_study_available(cloud: State<'_, CloudState>) -> Result<bool, String> {
+    let (revision, session) = cloud.current()?;
+    let Some(session) = session else {
+        return Ok(false);
+    };
+    Ok(cloud
+        .generation_capabilities(revision, &session)
+        .await?
+        .video_evidence_v1)
+}
+
+#[tauri::command]
+pub async fn local_video_study_window(
+    library: State<'_, Library>,
+    course_id: String,
+    lesson_id: String,
+) -> Result<Option<StudyWindow>, String> {
+    let library = library.inner().clone();
+    on_database(move || library.saved_video_study_window(&course_id, &lesson_id)).await
+}
+
+#[tauri::command]
+pub async fn analyze_video_study_window(
+    cloud: State<'_, CloudState>,
+    library: State<'_, Library>,
+    course_id: String,
+    lesson_id: String,
+    start_ms: Option<i64>,
+    consent: bool,
+) -> Result<StudyWindow, String> {
+    if !consent {
+        return Err("Confirm consent before sending a video window to Gemini.".to_owned());
+    }
+    let (revision, session) = cloud.current()?;
+    let session = session.ok_or_else(|| SIGN_IN_AGAIN.to_owned())?;
+    let library = library.inner().clone();
+    let read = library.clone();
+    let course = course_id.clone();
+    let lesson = lesson_id.clone();
+    if let Some(saved) =
+        on_database(move || read.saved_video_study_window(&course, &lesson)).await?
+    {
+        return Ok(saved);
+    }
+    if !cloud
+        .generation_capabilities(revision, &session)
+        .await?
+        .video_evidence_v1
+    {
+        return Err("Video study previews are unavailable for this account.".to_owned());
+    }
+    let read = library.clone();
+    let course = course_id.clone();
+    let lesson = lesson_id.clone();
+    let window = on_database(move || read.video_study_window(&course, &lesson, start_ms)).await?;
+    let mut input = serde_json::to_value(&window).map_err(|_| LOCAL_ERROR.to_owned())?;
+    input["consent"] = Value::Bool(true);
+    cloud.confirm_session(revision)?;
+    let evidence = request_study(&cloud, &session, revision, VIDEO_EVIDENCE_PATH, &input).await?;
+    cloud.confirm_session(revision)?;
+    on_database(move || {
+        library.save_video_study_evidence(&course_id, &lesson_id, &window, &evidence)?;
+        library
+            .saved_video_study_window(&course_id, &lesson_id)?
+            .ok_or_else(|| "Could not reopen the video evidence.".into())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ask_lesson_tutor(
+    cloud: State<'_, CloudState>,
+    library: State<'_, Library>,
+    course_id: String,
+    lesson_id: String,
+    question: String,
+    consent: bool,
+) -> Result<TutorReply, String> {
+    if !consent {
+        return Err(
+            "Confirm consent before sharing your question and selected captions.".to_owned(),
+        );
+    }
+    let (revision, session) = cloud.current()?;
+    let session = session.ok_or_else(|| SIGN_IN_AGAIN.to_owned())?;
+    let library = library.inner().clone();
+    let input =
+        on_database(move || library.lesson_tutor_input(&course_id, &lesson_id, &question)).await?;
+    cloud.confirm_session(revision)?;
+    if !input.has_evidence() {
+        return Ok(TutorReply::default());
+    }
+    if !cloud
+        .generation_capabilities(revision, &session)
+        .await?
+        .tutor_v1
+    {
+        return Err("The tutor is unavailable in this cloud project.".to_owned());
+    }
+    cloud.confirm_session(revision)?;
+    let bytes = request_study(&cloud, &session, revision, TUTOR_PATH, &input).await;
+    cloud.confirm_session(revision)?;
+    input
+        .validate_reply(&bytes?)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn ask_video_tutor(
+    cloud: State<'_, CloudState>,
+    library: State<'_, Library>,
+    course_id: String,
+    lesson_id: String,
+    question: String,
+    start_ms: Option<i64>,
+    consent: bool,
+) -> Result<VideoTutorReply, String> {
+    if !consent {
+        return Err("Confirm consent before sharing the video link and your question.".to_owned());
+    }
+    let (revision, session) = cloud.current()?;
+    let session = session.ok_or_else(|| SIGN_IN_AGAIN.to_owned())?;
+    let library = library.inner().clone();
+    let input =
+        on_database(move || library.video_tutor_input(&course_id, &lesson_id, &question, start_ms))
+            .await?;
+    if !cloud
+        .generation_capabilities(revision, &session)
+        .await?
+        .video_tutor_v1
+    {
+        return Err("Link-only Ask Tutor is unavailable for this account.".to_owned());
+    }
+    cloud.confirm_session(revision)?;
+    let bytes = request_study(&cloud, &session, revision, VIDEO_TUTOR_PATH, &input).await;
+    cloud.confirm_session(revision)?;
+    input
+        .validate_reply(&bytes?)
+        .map_err(|error| error.to_string())
+}
+
+async fn request_study(
+    cloud: &CloudState,
+    session: &Session,
+    revision: u64,
+    path: &str,
+    input: &impl Serialize,
+) -> Result<Vec<u8>, String> {
+    let analysis = path == VIDEO_EVIDENCE_PATH;
+    let body = serde_json::to_value(input)
+        .map_err(|_| "The cloud study request could not be prepared.".to_owned())?;
+    let response = send_json(
+        cloud
+            .client
+            .post(endpoint(&session.project, path))
+            .header("apikey", session.publishable_key.clone())
+            .header(AUTHORIZATION, session.authorization.clone()),
+        Some(&body),
+    )
+    .await?;
+    let status = response.status();
+    if status == StatusCode::UNAUTHORIZED {
+        let mut state = cloud.lock_session()?;
+        if state.revision == revision {
+            state.clear();
+        }
+        return Err(SIGN_IN_AGAIN.to_owned());
+    }
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let seconds = response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|seconds| (1..=90_000).contains(seconds));
+        let stage = if analysis {
+            "Video analysis"
+        } else {
+            "The tutor"
+        };
+        return Err(match seconds {
+            Some(seconds) if seconds < 60 => {
+                format!("{stage} reached its free limit. Try again in {seconds} seconds.")
+            }
+            Some(seconds) => format!(
+                "{stage} reached its free limit. Try again in {} minutes.",
+                seconds.div_ceil(60)
+            ),
+            None => format!("{stage} reached its free limit. Try again later."),
+        });
+    }
+    if status == StatusCode::FORBIDDEN {
+        let bytes = read_bounded(response, 16 * 1024).await?;
+        let wire = serde_json::from_slice::<WireReply>(&bytes).ok();
+        let code = wire.and_then(|reply| reply.error).map(|error| error.code);
+        return Err(generation_error(status, code.as_deref()).to_owned());
+    }
+    if matches!(path, VIDEO_TUTOR_PATH | VIDEO_EVIDENCE_PATH)
+        && status == StatusCode::UNPROCESSABLE_ENTITY
+    {
+        let bytes = read_bounded(response, 16 * 1024).await?;
+        let error = serde_json::from_slice::<WireReply>(&bytes)
+            .ok()
+            .and_then(|reply| reply.error);
+        return Err(if error.as_ref().is_some_and(|error| error.code == "VIDEO_UNAVAILABLE") {
+            "Gemini could not access this video window. Check that the video is public, or try another window."
+        } else {
+            "The tutor could not verify the video evidence. Try a more specific question."
+        }.to_owned());
+    }
+    if matches!(
+        status,
+        StatusCode::NOT_FOUND | StatusCode::SERVICE_UNAVAILABLE
+    ) {
+        return Err("The tutor is unavailable in this cloud project.".to_owned());
+    }
+    if !status.is_success() {
+        return Err(if analysis {
+            "The cloud could not verify evidence for this video window."
+        } else {
+            "The tutor could not answer this question. Try again later."
+        }
+        .to_owned());
+    }
+    read_bounded(response, 16 * 1024).await
 }
 
 #[tauri::command]
@@ -495,7 +757,7 @@ async fn generation(
     options: GenerationOptions,
 ) -> Result<GenerationReply, String> {
     if matches!(action, GenerationAction::Create) && !options.consent {
-        return Err("Confirm consent before sending lesson captions to cloud AI.".to_owned());
+        return Err("Confirm consent before sending lesson evidence to cloud AI.".to_owned());
     }
     let (revision, session) = cloud.current()?;
     let Some(session) = session.filter(|_| {
@@ -517,7 +779,7 @@ async fn generation(
                 if course_consent {
                     database.contextual_generation_input(&local_course, &local_lesson)
                 } else {
-                    database.generation_input(&local_course, &local_lesson)
+                    database.preferred_generation_input(&local_course, &local_lesson)
                 }
             })
             .await?,
@@ -525,10 +787,26 @@ async fn generation(
     } else {
         None
     };
+    let capabilities = if source.is_some() {
+        cloud.generation_capabilities(revision, &session).await?
+    } else {
+        GenerationCapabilities::default()
+    };
+    if !capabilities.chapter_context_v1 {
+        if let Some(input) = source.as_mut().and_then(Value::as_object_mut) {
+            input.remove("context");
+        }
+    }
     let include_context = source
         .as_ref()
-        .is_some_and(|input| input.get("context").is_some())
-        && cloud.chapter_context_supported(revision, &session).await?;
+        .is_some_and(|input| input.get("context").is_some());
+    let video_evidence = source
+        .as_ref()
+        .is_some_and(|input| input["evidenceOrigin"] == "video");
+    let include_quiz = capabilities.chapter_quiz_v1
+        && source
+            .as_ref()
+            .is_some_and(|input| input.to_string().len() + QUIZ_FLAG_BYTES <= MAX_EVIDENCE_BYTES);
     let database = library.clone();
     let local_course = course_id.clone();
     let local_lesson = lesson_id.clone();
@@ -537,7 +815,24 @@ async fn generation(
         let project = &local_session.project_origin;
         let user = &local_session.user_id;
         if is_create {
-            let checkpoint = if include_context {
+            let checkpoint = if video_evidence {
+                database.prepare_generation_checkpoint_for_input(
+                    &local_course,
+                    &local_lesson,
+                    project,
+                    user,
+                    (false, include_quiz, true),
+                )
+            } else if include_quiz {
+                database.prepare_generation_checkpoint_with_features(
+                    &local_course,
+                    &local_lesson,
+                    project,
+                    user,
+                    include_context,
+                    true,
+                )
+            } else if include_context {
                 database.prepare_generation_checkpoint_with_context(
                     &local_course,
                     &local_lesson,
@@ -557,6 +852,18 @@ async fn generation(
     let Some(checkpoint) = checkpoint else {
         return missing_checkpoint(action);
     };
+    if is_create && checkpoint.job_id.is_none() && checkpoint.video_evidence {
+        if !capabilities.video_evidence_v1 {
+            return Err("Video study previews are unavailable for this account.".to_owned());
+        }
+        if !video_evidence {
+            let database = library.clone();
+            let course = course_id.clone();
+            let lesson = lesson_id.clone();
+            source =
+                Some(on_database(move || database.video_generation_input(&course, &lesson)).await?);
+        }
+    }
     if let Some(input) = source.as_mut().and_then(Value::as_object_mut) {
         if !checkpoint.include_context {
             input.remove("context");
@@ -571,6 +878,20 @@ async fn generation(
                     .to_owned(),
             );
         }
+        if checkpoint.job_id.is_none() && checkpoint.include_quiz {
+            if !capabilities.chapter_quiz_v1 {
+                return Err(
+                    "This saved chapter requires the cloud project's quiz support.".to_owned(),
+                );
+            }
+            input.insert("includeQuiz".to_owned(), Value::Bool(true));
+        }
+    }
+    if source
+        .as_ref()
+        .is_some_and(|input| input.to_string().len() > MAX_EVIDENCE_BYTES)
+    {
+        return Err("The saved captions and quiz request exceed the cloud input limit.".to_owned());
     }
     let (method, path, body) = match (checkpoint.job_id.as_deref(), action, source) {
         (Some(job_id), action, _) => {
@@ -709,9 +1030,7 @@ fn generation_error(status: StatusCode, code: Option<&str>) -> &'static str {
             "This cloud job is unavailable. A saved local draft remains available."
         }
         (404, _) => "The cloud generation service is unavailable in this project.",
-        (409, _) => {
-            "The cloud job changed or another job is active. Refresh its status and try again."
-        }
+        (409, _) => "CONFLICT",
         (400 | 422, _) => "The cloud could not validate this lesson input or output.",
         (429, _) => "Generation is paused because the free quota is exhausted.",
         (507, _) => "The free cloud storage budget has been reached.",
@@ -969,13 +1288,18 @@ mod tests {
     #[test]
     fn course_step_creates_one_job_then_preserves_its_quota_pause_on_reopen() {
         tauri::async_runtime::block_on(async {
-            assert_course_pause(true, false).await;
-            assert_course_pause(false, false).await;
-            assert_course_pause(true, true).await;
+            assert_course_pause(true, true, false).await;
+            assert_course_pause(true, false, false).await;
+            assert_course_pause(false, false, false).await;
+            assert_course_pause(true, true, true).await;
         });
     }
 
-    async fn assert_course_pause(supports_context: bool, pending_legacy: bool) {
+    async fn assert_course_pause(
+        supports_context: bool,
+        supports_quiz: bool,
+        pending_legacy: bool,
+    ) {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("library.sqlite3");
         let library = Library::initialize(path.clone()).unwrap();
@@ -1024,7 +1348,12 @@ mod tests {
             })
         };
         let responses = [
-            if supports_context {
+            if supports_quiz {
+                (
+                    "200 OK",
+                    json!({ "chapterContextV1": supports_context, "chapterQuizV1": true }),
+                )
+            } else if supports_context {
                 ("200 OK", json!({ "chapterContextV1": true }))
             } else {
                 ("404 Not Found", json!({ "error": { "code": "NOT_FOUND" } }))
@@ -1122,6 +1451,11 @@ mod tests {
         assert_eq!(
             checkpoint.include_context,
             supports_context && !pending_legacy
+        );
+        assert_eq!(checkpoint.include_quiz, supports_quiz && !pending_legacy);
+        assert_eq!(
+            create["input"].get("includeQuiz").and_then(Value::as_bool),
+            (supports_quiz && !pending_legacy).then_some(true)
         );
         let still_paused = run_course_step(&cloud, &reopened, course_id.clone(), 0)
             .await

@@ -35,6 +35,24 @@
 }
 .cloud-account strong { color: var(--text); }
 
+.cloud-retention { display: grid; gap: 0.6rem; }
+.lesson-tutor, .cloud-sync { padding-top: 0.8rem; border-top: 1px solid var(--border); }
+:is(.lesson-tutor, .cloud-sync) > summary { cursor: pointer; font-weight: 650; }
+.lesson-tutor form { display: grid; gap: 0.65rem; margin-top: 0.8rem; }
+.lesson-tutor :is(textarea, input[type="text"]) {
+    width: 100%;
+    padding: 0.65rem;
+    border: 1px solid var(--border);
+    border-radius: 0.5rem;
+    background: var(--canvas);
+    color: var(--text);
+    font: inherit;
+}
+.lesson-tutor textarea { resize: vertical; }
+.lesson-tutor form > button { justify-self: start; }
+.tutor-answer > p { white-space: pre-wrap; }
+.tutor-video-evidence ul { display: grid; gap: 0.65rem; padding-left: 1.2rem; }
+
 .cloud-setup {
   border: 1px solid var(--border);
   border-radius: var(--radius-control);
@@ -127,17 +145,3 @@
   list-style: disc;
   padding-inline-start: 20px;
 }
-.draft-evidence {
-  display: grid;
-  gap: 6px;
-  margin-top: 8px;
-}
-.draft-evidence li {
-  color: var(--muted-elevated);
-  background: var(--elevated);
-  border-radius: 5px;
-  font-size: .8rem;
-}
-.draft-evidence details { padding: 6px 9px; }
-.draft-evidence summary { cursor: pointer; color: var(--text); font-variant-numeric: tabular-nums; }
-.draft-evidence blockquote { margin: 8px 0; white-space: pre-wrap; color: var(--text); }

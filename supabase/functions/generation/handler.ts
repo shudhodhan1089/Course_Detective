@@ -4,7 +4,18 @@ import {
   type GenerationInput,
   type LessonOutput,
   normalizeGenerationInput,
+  normalizeTutorInput,
+  type TutorAnswer,
+  type TutorInput,
 } from "./gemini.ts";
+import {
+  normalizeVideoTutorInput,
+  type VideoCitation,
+  type VideoTutorAnswer,
+  type VideoTutorInput,
+  type VideoWindow,
+} from "./video-tutor.ts";
+import { normalizeVideoEvidenceInput } from "./video-evidence.ts";
 
 export type JobStatus =
   | "queued"
@@ -27,6 +38,7 @@ export interface GenerationDependencies {
   authenticate: (token: string) => Promise<string | null>;
   create: (user: string, key: string, input: GenerationInput) => Promise<Job>;
   read: (user: string, job: string) => Promise<Job>;
+  activeJob?: (user: string) => Promise<Job | null>;
   reserve: (
     user: string,
     job: string,
@@ -42,6 +54,16 @@ export interface GenerationDependencies {
   ) => Promise<Job>;
   cancel: (user: string, job: string) => Promise<Job>;
   generate: (input: GenerationInput) => Promise<LessonOutput>;
+  tutor?: (user: string, input: TutorInput) => Promise<TutorAnswer>;
+  videoTutorAllowed?: (user: string) => boolean;
+  videoTutor?: (
+    user: string,
+    input: VideoTutorInput,
+  ) => Promise<VideoTutorAnswer>;
+  videoEvidence?: (
+    user: string,
+    window: VideoWindow,
+  ) => Promise<{ evidence: VideoCitation[] }>;
   enabled: boolean;
 }
 
@@ -49,6 +71,10 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const routePattern =
   /^\/(?:functions\/v1\/)?generation\/jobs(?:\/([0-9a-fA-F-]+)(?:\/(step|cancel))?)?$/;
 const capabilitiesRoute = /^\/(?:functions\/v1\/)?generation\/capabilities$/;
+const activeJobRoute = /^\/(?:functions\/v1\/)?generation\/jobs\/active$/;
+const tutorRoute = /^\/(?:functions\/v1\/)?generation\/tutor$/;
+const videoTutorRoute = /^\/(?:functions\/v1\/)?generation\/tutor\/video$/;
+const videoEvidenceRoute = /^\/(?:functions\/v1\/)?generation\/video-evidence$/;
 const maxBodyBytes = 64 * 1024;
 const statuses = {
   AUTH_REQUIRED: 401,
@@ -57,6 +83,7 @@ const statuses = {
   EXPIRED: 403,
   CONFLICT: 409,
   VALIDATION_FAILED: 400,
+  VIDEO_UNAVAILABLE: 422,
   STORAGE_LIMIT: 507,
   QUOTA_EXHAUSTED: 429,
   PROVIDER_UNAVAILABLE: 502,
@@ -66,10 +93,12 @@ const statuses = {
 
 export class RouteError extends Error {
   readonly code: keyof typeof statuses;
+  readonly retryAfterSeconds?: number;
 
-  constructor(code: keyof typeof statuses) {
+  constructor(code: keyof typeof statuses, retryAfterSeconds?: number) {
     super(code);
     this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -100,16 +129,19 @@ function jobReply(job: Job, error?: GenerationError) {
   );
 }
 
-async function readObject(request: Request): Promise<Record<string, unknown>> {
+async function readObject(
+  request: Request,
+  limit = maxBodyBytes,
+): Promise<Record<string, unknown>> {
   const reader = request.body?.getReader();
   if (!reader) throw new RouteError("VALIDATION_FAILED");
-  const buffer = new Uint8Array(maxBodyBytes);
+  const buffer = new Uint8Array(limit);
   let total = 0;
   try {
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
-      if (total + value.length > maxBodyBytes) {
+      if (total + value.length > limit) {
         await reader.cancel();
         throw new RouteError("VALIDATION_FAILED");
       }
@@ -142,6 +174,9 @@ async function step(
     return jobReply(current);
   }
   const input = normalizeGenerationInput(current.input);
+  if (input.evidenceOrigin === "video" && !deps.videoTutorAllowed?.(user)) {
+    throw new RouteError("GENERATION_DISABLED");
+  }
   const { job, leaseId } = await deps.reserve(
     user,
     jobId,
@@ -183,12 +218,20 @@ export function generationHandler(deps: GenerationDependencies) {
     try {
       const path = new URL(request.url).pathname;
       const capabilities = capabilitiesRoute.test(path);
+      const activeJob = activeJobRoute.test(path);
+      const tutor = tutorRoute.test(path);
+      const videoTutor = videoTutorRoute.test(path);
+      const videoEvidence = videoEvidenceRoute.test(path);
       const route = routePattern.exec(path);
-      if ((!capabilities && !route) || (route?.[1] && !uuid.test(route[1]))) {
+      if (
+        (!capabilities && !activeJob && !tutor && !videoTutor &&
+          !videoEvidence && !route) ||
+        (route?.[1] && !uuid.test(route[1]))
+      ) {
         throw new RouteError("NOT_FOUND");
       }
       const [, jobId, action] = route ?? [];
-      const requiredMethod = capabilities || (jobId && !action)
+      const requiredMethod = capabilities || activeJob || (jobId && !action)
         ? "GET"
         : "POST";
       if (request.method !== requiredMethod) {
@@ -205,21 +248,84 @@ export function generationHandler(deps: GenerationDependencies) {
         ? await deps.authenticate(token)
         : null;
       if (!user || !uuid.test(user)) throw new RouteError("AUTH_REQUIRED");
+      const videoAllowed = deps.enabled &&
+        (videoTutor || videoEvidence || capabilities) &&
+        deps.videoTutorAllowed?.(user);
 
-      if (capabilities) return json({ chapterContextV1: true });
+      if (capabilities) {
+        return json({
+          chapterContextV1: true,
+          chapterQuizV1: true,
+          ...(deps.activeJob ? { activeJobV1: true } : {}),
+          ...(deps.enabled && deps.tutor ? { tutorV1: true } : {}),
+          ...(videoAllowed && deps.videoTutor ? { videoTutorV1: true } : {}),
+          ...(videoAllowed && deps.videoEvidence
+            ? { videoEvidenceV1: true }
+            : {}),
+        });
+      }
+      if (activeJob) {
+        if (!deps.activeJob) throw new RouteError("NOT_FOUND");
+        const job = await deps.activeJob(user);
+        return json({ job: job ? jobView(job) : null });
+      }
+      if (tutor) {
+        if (!deps.enabled || !deps.tutor) {
+          throw new RouteError("GENERATION_DISABLED");
+        }
+        const input = normalizeTutorInput(await readObject(request, 8_192));
+        try {
+          return json(await deps.tutor(user, input));
+        } catch (error) {
+          if (
+            error instanceof GenerationError &&
+            error.code === "VALIDATION_FAILED"
+          ) return json({ error: { code: error.code } }, 422);
+          throw error;
+        }
+      }
+      if (videoTutor) {
+        if (!videoAllowed || !deps.videoTutor) {
+          throw new RouteError("GENERATION_DISABLED");
+        }
+        const input = normalizeVideoTutorInput(
+          await readObject(request, 4_096),
+        );
+        try {
+          return json(await deps.videoTutor(user, input));
+        } catch (error) {
+          if (
+            error instanceof GenerationError &&
+            error.code === "VALIDATION_FAILED"
+          ) {
+            return json({ error: { code: error.code } }, 422);
+          }
+          throw error;
+        }
+      }
+      if (videoEvidence) {
+        if (!videoAllowed || !deps.videoEvidence) {
+          throw new RouteError("GENERATION_DISABLED");
+        }
+        const input = normalizeVideoEvidenceInput(
+          await readObject(request, 1_024),
+        );
+        return json(await deps.videoEvidence(user, input));
+      }
       if (!jobId) {
         const { idempotencyKey, input } = await readObject(request);
         if (typeof idempotencyKey !== "string" || !uuid.test(idempotencyKey)) {
           throw new RouteError("VALIDATION_FAILED");
         }
+        const normalized = normalizeGenerationInput(input);
+        if (
+          normalized.evidenceOrigin === "video" &&
+          (!deps.enabled || !deps.videoTutorAllowed?.(user))
+        ) {
+          throw new RouteError("GENERATION_DISABLED");
+        }
         return json({
-          job: jobView(
-            await deps.create(
-              user,
-              idempotencyKey,
-              normalizeGenerationInput(input),
-            ),
-          ),
+          job: jobView(await deps.create(user, idempotencyKey, normalized)),
         });
       }
       if (action === "step") return await step(deps, user, jobId);
@@ -230,7 +336,17 @@ export function generationHandler(deps: GenerationDependencies) {
         error instanceof RouteError || error instanceof GenerationError
           ? error.code
           : "INTERNAL_ERROR";
-      return json({ error: { code } }, statuses[code]);
+      const retryAfterSeconds = code === "QUOTA_EXHAUSTED" &&
+          (error instanceof RouteError || error instanceof GenerationError)
+        ? error.retryAfterSeconds
+        : undefined;
+      return json(
+        { error: { code, retryAfterSeconds } },
+        statuses[code],
+        retryAfterSeconds === undefined
+          ? undefined
+          : { "retry-after": String(retryAfterSeconds) },
+      );
     }
   };
 }

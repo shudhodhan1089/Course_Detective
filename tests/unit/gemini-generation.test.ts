@@ -194,6 +194,10 @@ test("adapter uses the fixed endpoint and isolates untrusted text from instructi
         sent.generationConfig.maxOutputTokens,
         GEMINI_MAX_OUTPUT_TOKENS,
       );
+      assert.equal(
+        sent.generationConfig.responseJsonSchema.properties.quiz,
+        undefined,
+      );
       assert.equal(sent.generationConfig.responseMimeType, "application/json");
       assert.ok(!body.includes(key));
       assert.ok(!body.includes(value.source.creator));
@@ -341,6 +345,182 @@ test("chapter context is uncitable prompt data and counts toward the quota estim
       apiKey: key,
       input: value,
       fetcher: () => Promise.resolve(providerResponse(draft)),
+    }),
+    fail("VALIDATION_FAILED"),
+  );
+});
+
+test("quiz opt-in preserves the wire format and counts against the input limit", () => {
+  const value = input();
+  assert.equal(
+    Object.hasOwn(normalizeGenerationInput(value), "includeQuiz"),
+    false,
+  );
+  const contextual = { ...value, context: { before: [before], after: [] } };
+  const normalized = normalizeGenerationInput({
+    ...contextual,
+    includeQuiz: true,
+  });
+  assert.equal(normalized.includeQuiz, true);
+  assert.deepEqual(
+    normalized.context,
+    normalizeGenerationInput(contextual).context,
+  );
+  for (const includeQuiz of [false, "true", null, undefined]) {
+    assert.throws(
+      () => normalizeGenerationInput({ ...value, includeQuiz }),
+      fail("VALIDATION_FAILED"),
+    );
+  }
+
+  const almostFull = normalizeGenerationInput({
+    ...value,
+    cues: [
+      ...Array.from({ length: 11 }, (_, index) => ({
+        ...cue,
+        id: `large-${index}`,
+        text: "x".repeat(4_096),
+      })),
+      { ...nextCue, text: "x".repeat(3_000) },
+    ],
+  });
+  const encoder = new TextEncoder();
+  const headroom = 48 * 1024 -
+    encoder.encode(JSON.stringify(almostFull)).length;
+  almostFull.cues.at(-1)!.text += "x".repeat(headroom);
+  assert.doesNotThrow(() => normalizeGenerationInput(almostFull));
+  assert.throws(
+    () => normalizeGenerationInput({ ...almostFull, includeQuiz: true }),
+    fail("VALIDATION_FAILED"),
+  );
+});
+
+function quiz(): NonNullable<LessonOutput["quiz"]> {
+  return [
+    {
+      prompt: "Where was the optical segment tested?",
+      options: ["Cleanroom", "Hangar", "Tunnel", "Workshop"],
+      correctIndex: 0,
+      explanation:
+        "The caption states that the optical segment was tested in a cleanroom.",
+      evidenceIds: [cue.id],
+    },
+    {
+      prompt: "Which test did the structure survive?",
+      options: ["Frost", "Vibration", "Heat", "Compression"],
+      correctIndex: 1,
+      explanation: "The caption identifies vibration tests.",
+      evidenceIds: [nextCue.id],
+    },
+    {
+      prompt: "Which component underwent the cleanroom test?",
+      options: ["Mirror plate", "Support frame", "Optical segment", "Battery"],
+      correctIndex: 2,
+      explanation: "The described cleanroom test was for the optical segment.",
+      evidenceIds: [cue.id],
+    },
+  ];
+}
+
+test("a quiz uses one existing provider call with a bounded schema and quota estimate", async () => {
+  const value: GenerationInput = { ...input(), includeQuiz: true };
+  const draft = { ...output(), quiz: quiz() };
+  let calls = 0;
+  const result = await generateLesson({
+    apiKey: key,
+    input: value,
+    fetcher: (_url, request) => {
+      calls++;
+      const body = String(request?.body);
+      const sent = JSON.parse(body);
+      const config = sent.generationConfig;
+      assert.equal(config.maxOutputTokens, 4_096);
+      assert.ok(config.responseJsonSchema.required.includes("quiz"));
+      const questions = config.responseJsonSchema.properties.quiz;
+      assert.equal(questions.maxItems, 5);
+      assert.equal(questions.items.properties.options.minItems, 4);
+      assert.equal(questions.items.properties.correctIndex.maximum, 3);
+      assert.match(
+        sent.systemInstruction.parts[0].text,
+        /Return an empty quiz array/,
+      );
+      assert.equal(
+        estimateGeminiInputUnits(value),
+        new TextEncoder().encode(body).length + 1_024,
+      );
+      assert.ok(
+        estimateGeminiInputUnits(value) > estimateGeminiInputUnits(input()),
+      );
+      return Promise.resolve(providerResponse(draft));
+    },
+  });
+  assert.equal(calls, 1);
+  assert.deepEqual(result, draft);
+  assert.deepEqual(
+    await generateLesson({
+      apiKey: key,
+      input: value,
+      fetcher: () =>
+        Promise.resolve(providerResponse({ ...output(), quiz: [] })),
+    }),
+    { ...output(), quiz: [] },
+  );
+});
+
+test("quiz validation rejects unsupported citations, duplicates and malformed answers", async () => {
+  const value: GenerationInput = {
+    ...input(),
+    includeQuiz: true,
+    context: { before: [before], after: [after] },
+  };
+  const [first, second, third] = quiz();
+  const invalidQuizzes = [
+    null,
+    [first],
+    [first, second, third, first, second, third],
+    [{ ...first, extra: true }, second, third],
+    [{ ...first, prompt: "é".repeat(161) }, second, third],
+    [{ ...first, explanation: "x".repeat(961) }, second, third],
+    [{ ...first, options: ["Yes", "No", "Maybe"] }, second, third],
+    [{ ...first, options: ["Yes ", " yes", "No", "Maybe"] }, second, third],
+    [
+      { ...first, options: ["x".repeat(241), "Yes", "No", "Maybe"] },
+      second,
+      third,
+    ],
+    [{ ...first, correctIndex: 4 }, second, third],
+    [{ ...first, correctIndex: 0.5 }, second, third],
+    [{ ...first, correctIndex: "0" }, second, third],
+    [{ ...first, evidenceIds: [] }, second, third],
+    [{ ...first, evidenceIds: [before.id] }, second, third],
+    [{ ...first, evidenceIds: [cue.id, cue.id] }, second, third],
+    [{ ...first, prompt: `  ${second.prompt.toUpperCase()}  ` }, second, third],
+  ];
+  for (const questions of invalidQuizzes) {
+    await assert.rejects(
+      generateLesson({
+        apiKey: key,
+        input: value,
+        fetcher: () =>
+          Promise.resolve(providerResponse({ ...output(), quiz: questions })),
+      }),
+      fail("VALIDATION_FAILED"),
+    );
+  }
+  await assert.rejects(
+    generateLesson({
+      apiKey: key,
+      input: value,
+      fetcher: () => Promise.resolve(providerResponse(output())),
+    }),
+    fail("VALIDATION_FAILED"),
+  );
+  await assert.rejects(
+    generateLesson({
+      apiKey: key,
+      input: input(),
+      fetcher: () =>
+        Promise.resolve(providerResponse({ ...output(), quiz: quiz() })),
     }),
     fail("VALIDATION_FAILED"),
   );

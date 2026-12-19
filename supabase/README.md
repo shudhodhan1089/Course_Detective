@@ -1,12 +1,14 @@
 # Cloud generation
 
-The Phase 2 backend saves one generation job per learner and produces one draft lesson from a bounded segment of timestamped captions. It accepts a Supabase user JWT, verifies the user with Auth, and accesses persisted jobs through service-only database functions. The first hosted draft reached **Draft ready** and showed local-save confirmation on macOS. Reopening that draft offline and recovering the hosted job after restart remain pending.
+The backend saves generation jobs and produces draft lessons from bounded segments of timestamped captions. It accepts a Supabase user JWT, verifies the user with Auth, and accesses persisted jobs through service-only database functions. The first hosted draft reached **Draft ready**, reopened offline on macOS and recovered after reconnecting.
 
 ## Desktop workflow
 
 After the backend is deployed and configured, open a desktop chapter with imported captions and expand **Connect a Supabase Free project** in **Cloud lesson draft**. Sign in with the project URL, its publishable key, and an existing account. Confirm permission to send the chapter captions, click **Queue draft**, and then **Generate draft**. **Refresh status** fetches the checkpoint without starting a generation call. A paused job shows its retry time.
 
 The app keeps Auth tokens in native memory. Signing in again restores access to the saved remote job for the same project and account. The local library keeps completed drafts available offline.
+
+The connection form is for an unconfigured development build. A managed release shows a learner account form with email and password and connects to the project configured by the maintainer. [Managed release](../docs/managed-cloud-release.md)
 
 ## Local verification
 
@@ -18,31 +20,96 @@ bash tests/integration/run-generation-sql.sh
 
 The SQL test uses `initdb`, `pg_ctl`, and `psql` to create a disposable local PostgreSQL instance on a private Unix socket. Unit tests replace provider and gateway HTTP responses. These checks require no Supabase or Gemini credentials.
 
+## Optional YouTube duration lookup
+
+The automatic splitter accepts a user-entered duration in any build. To enable automatic lookup in a distribution build, configure a dedicated no-billing Google Cloud project for YouTube Data API v3 and restrict the project's API key to that API. Set the key as `COUSREDETECTIVE_YOUTUBE_API_KEY` in Supabase Edge Function secrets and deploy `source-metadata` on the linked Free test project. Keep the Google key in server secrets. The public endpoint accepts one validated video ID and the app receives no server credentials. Enable runtime monitoring before distributing the endpoint publicly. [YouTube videos.list](https://developers.google.com/youtube/data/reference/rest/v3/videos/list) · [YouTube API quota](https://developers.google.com/youtube/data/determine_quota_cost)
+
+```sh
+npx supabase functions deploy source-metadata --use-api
+```
+
+Set `COUSREDETECTIVE_METADATA_PROJECT_REF` in the packaging environment to the public 20-character Supabase project reference, then run the normal desktop build. Test with a public recorded YouTube video, then disconnect and retry with manual duration. The endpoint reads only title, creator, and duration. The app displays the YouTube response transiently and saves the learner's course fields and approved chapter timestamps.
+
 ## Job API
 
 Send requests under `/functions/v1/generation/jobs` with the signed-in user's bearer JWT and the project publishable key.
 
 | Request | Behavior |
 | --- | --- |
-| `GET /functions/v1/generation/capabilities` | Report whether the deployed function accepts chapter context. Requires an authenticated user and uses no Gemini quota. |
+| `GET /functions/v1/generation/capabilities` | Reports chapter context, quiz and eligible tutor support. Requires an authenticated user and uses no Gemini quota. |
 | `POST /jobs` | Save `{ idempotencyKey, input }`. The input includes explicit consent, one source segment and its ordered caption cues. Use a UUID to retry the same creation request. |
 | `GET /jobs/:id` | Return the current status, retry time, attempts and validated result for the owner. |
+| `GET /jobs/active` | Return the learner's queued, running or quota-paused draft, if any, without sending its captions or result. |
 | `POST /jobs/:id/step` | Reserve quota and a short lease, run one provider request, then store the validated result or a retry checkpoint. A provider or local quota pause returns HTTP 429 and a retry time when available. |
 | `POST /jobs/:id/cancel` | Cancel an active job and prevent an in-flight response from publishing. |
 
 The successful status is `ready`. The caller can reopen the same job after a restart. Generated sections must cite cue IDs from the submitted segment. Private notes are outside this request contract.
 
+If a different active draft blocks a new draft, the app looks up the active job and can open its chapter when the local checkpoint is available. A learner can also confirm cancellation. A conflict with no active job can indicate a saved request mismatch. Refresh its status before trying again.
+
 ### Verify course generation with neighboring context
 
-Deploy the updated `generation` Edge Function to the existing linked Supabase Free test project. The desktop discovers support on its signed-in session. New course-run jobs can include up to three cues from the 30 seconds on either side of a chapter when the neighboring chapter touches it. The context has a 3 KiB budget inside the existing 48 KiB input limit and is included in the provider quota estimate. It supplies continuity, and citation validation uses the chapter's own cues. Older hosted functions continue to accept the legacy input. Existing checkpoints keep the format chosen when they were created.
+Use the updated `generation` Edge Function on the linked Supabase Free test project. The desktop discovers support on its signed-in session. New course-run jobs can include up to three cues from the 30 seconds on either side of a chapter when the neighboring chapter touches it. The context has a 3 KiB budget inside the existing 48 KiB input limit and is included in the provider quota estimate. It supplies continuity, and citation validation uses the chapter's own cues. Older hosted functions continue to accept the legacy input. Existing checkpoints keep the format chosen when they were created.
 
-```zsh
-npx supabase functions deploy generation --use-api
-```
-
-The deploy updates the function only. [Supabase CLI reference](https://supabase.com/docs/reference/cli/introduction#supabase-functions-deploy)
+[Test project deployment](#deploy-on-a-supabase-free-test-project)
 
 Use a new two-chapter test course after deploying so it creates fresh checkpoints. The authorized Sintel captions used for the earlier test contain cues in both **2:09–2:14** and **2:14–2:23**. Import that caption track, enter the two contiguous chapter ranges, then sign in and choose **Cloud lesson draft → Generate course drafts**. Confirm the course consent, run until **2 of 2 chapter drafts ready**, and open each draft's citation to verify its timestamp remains within that chapter. Reopen the course to confirm the outline still shows both saved chapters.
+
+### Verify a generated quiz
+
+Deploy the current test backend and sign in again to refresh its capabilities. Create a fresh draft for a chapter with several informative captions. The Sintel excerpt from **2:01–2:36** is a candidate with more dialogue than the earlier short probe. The draft request includes quiz generation in the same Gemini call. Sparse evidence can produce a draft without a quiz.
+
+Open **Lesson quiz**, answer every question and choose **Check answers**. Open a cited timestamp and confirm the caption comes from the tested chapter. Quit and reopen offline to verify the score and explanation persist. Select **Try again** to check a new attempt locally.
+
+### Verify the lesson tutor
+
+Sign in and open **Cloud lesson draft → Lesson tutor** on a chapter with authorized captions. Ask a specific question using words from the captions, confirm consent and submit. Open a citation and check its text and timestamp against the selected chapter. Disconnect and confirm the tutor blocks new submissions. Tutor and draft calls share the project's RPM, input TPM, RPD and two concurrent provider slots. Tutor requests are additionally limited to ten per user per Pacific day. No tutor questions or replies are saved by the app or its database. [Gemini rate limits](https://aistudio.google.com/docs/rate-limits)
+
+### Link-only tutor preview
+
+Apply the video tutor quota migration and deploy the generation function to an eligible Free test project. Keep Gemini billing unlinked. To enable the preview, set `COUSREDETECTIVE_VIDEO_TUTOR_USERS` in the Edge Function secrets to a comma-separated list of approved Supabase Auth user UUIDs. Omit the setting to disable the preview. Check the project's current Free quotas and Google's use, age and regional requirements before enrolling a tester. A tester who already signed in should sign out and sign in again to refresh feature availability. Learners use their managed CousreDetective account. [Gemini API terms](https://aistudio.google.com/docs/terms#use-restrictions)
+
+Import a public YouTube course without a caption file. Open its tutor and ask a chapter-specific question. For a long chapter, choose the starting point of the video window. After giving consent, submit and replay a timestamp labeled as AI-derived. Test an unsupported question and an unavailable video, and verify that the course still opens offline. [Gemini public YouTube input](https://aistudio.google.com/docs/video-understanding#youtube)
+
+Gemini receives the public YouTube URL, the question and the bounds of a processing window of up to two minutes. Reservations charge the shared request and token ledger before the provider call, with an additional project cap of eight hours of requested video windows per Pacific day. If Gemini reaches its own limits sooner, its quota response pauses the video tutor across the project. Keep imported-caption tutoring available for courses with an authorized track. Each video answer is transient, and the app stores no video or audio file.
+
+### Link-only lesson and quiz preview
+
+The deployed Free test implementation uses the same preview allowlist as Ask Tutor for the `videoEvidenceV1` capability. On a link-only chapter, **Analyze video window** sends one consented excerpt of up to two minutes and saves its timestamped observations locally. After separate consent, **Queue draft** and **Generate draft** use the resumable generation workflow. The generated draft may include a quiz when the evidence supports three or more questions. The preview keeps one analyzed window per chapter so saved references remain stable.
+
+The Free NASA smoke test returned a draft with eight citations and three source-checked quiz questions. The live output reopened in the native library and graded offline. Approved testers can run the [installed macOS checklist](../docs/macos-phase-3-4-acceptance.md#5-link-only-draft-and-quiz-on-macos) with their existing account.
+
+## Deploy on a Supabase Free test project
+
+Use a dedicated linked Free test project with disposable test users and verified unlinked Gemini billing. Preview the migration list and confirm the target before applying it. The migrations add account retention, shared tutor quota reservations, and note and completion sync. [Supabase CLI target selection](https://supabase.com/docs/guides/local-development/local-and-hosted-projects)
+
+```sh
+npx supabase db push --dry-run --remote
+npx supabase db push --remote
+npx supabase functions deploy generation --use-api
+npx supabase functions deploy account --use-api
+npx supabase functions deploy sync --use-api
+```
+
+### Verify account retention
+
+The account function reads activity without extending it. **Keep cloud account active** explicitly renews the deadline for an account still active. At 30 days, cloud operations are denied as soon as the server handles a request. An hourly database job removes expired or deletion-requested accounts. Only enrolled app accounts are included. The worker cannot run during a Supabase project pause. Use the dashboard's **Cron → Runs** to confirm a successful invocation after activating the schedule. [Supabase Cron quickstart](https://supabase.com/docs/guides/cron/quickstart)
+
+```sql
+select cron.schedule(
+  'cousredetective-account-retention',
+  '0 * * * *',
+  'select public.run_account_retention(100)'
+);
+```
+
+Test **Delete cloud account** with a disposable identity. Confirm that the request signs it out, the hourly job removes the Auth identity, and the app still opens its saved course offline. The local PostgreSQL suite covers the 25-day warning and 30-day access boundary as well as cleanup retries. Hosted scheduling and Auth cleanup on a Free project still need live verification.
+
+### Verify cloud sync
+
+Apply the sync records migration on the Free test project before deploying the function. Use a disposable account. Sign in to the first local library, add a test note and mark a chapter complete, then explicitly enable **Cloud sync**. Export a **Sync layout** and import it into a second installation with the same account. Run sync there and confirm that the chapter has the note and its saved completion.
+
+While both installations are offline, edit the same note on both and reconnect them in order. Run sync on each and verify that both edits remain as separate notes. Repeat with a note deleted on one device and edited offline on the other. Confirm that the removed note ID stays deleted. For account recovery, sign in to a new disposable identity after the first is purged and enable sync explicitly from the device that still has the local material.
 
 ## Enable live generation
 

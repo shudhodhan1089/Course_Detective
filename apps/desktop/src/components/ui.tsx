@@ -59,3 +59,9 @@ export function formatTime(seconds: number) {
   const hours = Math.floor(whole / 3600)
   return hours ? `${hours}:${String(minutes).padStart(2, "0")}:${secs}` : `${minutes}:${secs}`
 }
+
+export function parseTime(value: string) {
+  const trimmed = value.trim()
+  if (!/^\d+(?::[0-5]\d){0,2}(?:\.\d{1,3})?$/.test(trimmed)) return NaN
+  return trimmed.split(":").reduce((total, part) => total * 60 + Number(part), 0)
+}

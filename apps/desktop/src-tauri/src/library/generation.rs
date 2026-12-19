@@ -1,11 +1,13 @@
 use std::collections::HashSet;
 
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use url::Url;
 use uuid::Uuid;
 
+use super::quizzes::{validate_quiz, QuizQuestion};
+use super::video_study::video_generation_input;
 use super::{youtube_video_id, GenerationCheckpoint, Library, Result, NOW};
 use crate::transcript::MAX_TIMESTAMP_MS;
 
@@ -13,7 +15,7 @@ use crate::transcript::MAX_TIMESTAMP_MS;
 pub(super) const MAX_SEGMENT_MS: i64 = 20 * 60_000;
 pub(super) const MAX_CUE_COUNT: usize = 1_000;
 pub(super) const MAX_CUE_BYTES: usize = 4_096;
-pub(super) const MAX_EVIDENCE_BYTES: usize = 48 * 1_024;
+pub(crate) const MAX_EVIDENCE_BYTES: usize = 48 * 1_024;
 const MAX_CONTEXT_MS: i64 = 30_000;
 const MAX_CONTEXT_CUES_PER_SIDE: usize = 3;
 const MAX_CONTEXT_ROWS_PER_SIDE: usize = 32;
@@ -21,7 +23,7 @@ const MAX_CONTEXT_BYTES: usize = 3_072;
 const MISSING_LESSON: &str = "That lesson is no longer in this course.";
 const INVALID_SNAPSHOT: &str = "The cloud returned an invalid generation checkpoint.";
 const INVALID_DRAFT: &str =
-    "The cloud draft could not be verified against the local caption evidence.";
+    "The cloud draft could not be verified against the local source evidence.";
 
 struct Scope<'a> {
     course: &'a str,
@@ -85,7 +87,36 @@ struct Snapshot {
     result: Value,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftLocation {
+    pub course_id: String,
+    pub lesson_id: String,
+    course_title: String,
+    lesson_title: String,
+    #[serde(skip)]
+    pub idempotency_key: String,
+}
+
 impl Library {
+    pub fn draft_location(
+        &self,
+        job_id: &str,
+        project: &str,
+        user: &str,
+    ) -> Result<Option<DraftLocation>> {
+        Ok(self.connect()?.query_row(
+            "SELECT c.id, l.id, c.title, l.title, g.idempotency_key
+             FROM generation_checkpoints g JOIN lessons l ON l.id = g.lesson_id
+             JOIN courses c ON c.id = l.course_id WHERE g.job_id = ?1 AND g.project = ?2 AND g.user_id = ?3",
+            params![job_id, project, user],
+            |row| Ok(DraftLocation {
+                course_id: row.get(0)?, lesson_id: row.get(1)?, course_title: row.get(2)?,
+                lesson_title: row.get(3)?, idempotency_key: row.get(4)?,
+            }),
+        ).optional()?)
+    }
+
     pub fn generation_input(&self, course_id: &str, lesson_id: &str) -> Result<Value> {
         let mut connection = self.connect()?;
         let transaction = connection.transaction()?;
@@ -108,7 +139,15 @@ impl Library {
         if evidence_ids.len() > 40 || evidence_ids.iter().any(|id| id.len() > 80) {
             return Err(INVALID_DRAFT.into());
         }
-        let mut input = self.generation_input(course_id, lesson_id)?;
+        if evidence_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let video = evidence_ids.iter().all(|id| id.starts_with("video:"));
+        let mut input = if video {
+            self.video_generation_input(course_id, lesson_id)?
+        } else {
+            self.generation_input(course_id, lesson_id)?
+        };
         let Value::Array(cues) = input["cues"].take() else {
             return Err(INVALID_DRAFT.into());
         };
@@ -148,6 +187,43 @@ impl Library {
         user: &str,
         include_context: bool,
     ) -> Result<GenerationCheckpoint> {
+        self.prepare_generation_checkpoint_with_features(
+            course_id,
+            lesson_id,
+            project,
+            user,
+            include_context,
+            false,
+        )
+    }
+
+    pub fn prepare_generation_checkpoint_with_features(
+        &self,
+        course_id: &str,
+        lesson_id: &str,
+        project: &str,
+        user: &str,
+        include_context: bool,
+        include_quiz: bool,
+    ) -> Result<GenerationCheckpoint> {
+        self.prepare_generation_checkpoint_for_input(
+            course_id,
+            lesson_id,
+            project,
+            user,
+            (include_context, include_quiz, false),
+        )
+    }
+
+    pub(crate) fn prepare_generation_checkpoint_for_input(
+        &self,
+        course_id: &str,
+        lesson_id: &str,
+        project: &str,
+        user: &str,
+        features: (bool, bool, bool),
+    ) -> Result<GenerationCheckpoint> {
+        let (include_context, include_quiz, video_evidence) = features;
         let scope = Scope::new(course_id, lesson_id, project, user)?;
         let mut connection = self.connect()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -156,11 +232,12 @@ impl Library {
         transaction.execute(
             &format!(
                 "INSERT INTO generation_checkpoints
-                    (lesson_id, project, user_id, idempotency_key, updated_at, include_context)
-                 SELECT id, ?3, ?4, ?5, {NOW}, ?6 FROM lessons WHERE id = ?1 AND course_id = ?2
+                    (lesson_id, project, user_id, idempotency_key, updated_at, include_context, include_quiz, video_evidence)
+                 SELECT id, ?3, ?4, ?5, {NOW}, ?6, ?7, ?8 FROM lessons WHERE id = ?1 AND course_id = ?2
                  ON CONFLICT (lesson_id, project, user_id) DO UPDATE SET
                     idempotency_key = excluded.idempotency_key, updated_at = excluded.updated_at,
-                    include_context = excluded.include_context,
+                    include_context = excluded.include_context, include_quiz = excluded.include_quiz,
+                    video_evidence = excluded.video_evidence,
                     job_id = NULL, status = 'queued', attempts = 0, retry_at = NULL, result = NULL
                  WHERE generation_checkpoints.status IN ('failed', 'cancelled')"
             ),
@@ -170,7 +247,9 @@ impl Library {
                 scope.project,
                 scope.user,
                 Uuid::new_v4().to_string(),
-                include_context
+                include_context,
+                include_quiz,
+                video_evidence,
             ],
         )?;
         let saved = saved_checkpoint(&transaction, &scope)?.ok_or(MISSING_LESSON)?;
@@ -248,8 +327,12 @@ impl Library {
         }
 
         let result = if snapshot.status == "ready" {
-            let input = build_input(&transaction, course_id, lesson_id, false)?;
-            verify_draft(&snapshot.result, &input)?;
+            let input = if saved.checkpoint.video_evidence {
+                video_generation_input(&transaction, course_id, lesson_id)?
+            } else {
+                build_input(&transaction, course_id, lesson_id, false)?
+            };
+            verify_draft(&snapshot.result, &input, saved.checkpoint.include_quiz)?;
             Some(snapshot.result.to_string())
         } else {
             None
@@ -302,7 +385,7 @@ fn saved_checkpoint(connection: &Connection, scope: &Scope<'_>) -> Result<Option
     Ok(connection
         .query_row(
             "SELECT c.idempotency_key, c.job_id, c.status, c.attempts, julianday(c.retry_at),
-                    c.include_context
+                    c.include_context, c.include_quiz, c.video_evidence
              FROM generation_checkpoints c JOIN lessons l ON l.id = c.lesson_id
              WHERE l.id = ?1 AND l.course_id = ?2 AND c.project = ?3 AND c.user_id = ?4",
             params![scope.lesson, scope.course, scope.project, scope.user],
@@ -312,6 +395,8 @@ fn saved_checkpoint(connection: &Connection, scope: &Scope<'_>) -> Result<Option
                         idempotency_key: row.get(0)?,
                         job_id: row.get(1)?,
                         include_context: row.get(5)?,
+                        include_quiz: row.get(6)?,
+                        video_evidence: row.get(7)?,
                     },
                     status: row.get(2)?,
                     attempts: row.get(3)?,
@@ -326,7 +411,7 @@ fn is_terminal(status: &str) -> bool {
     matches!(status, "ready" | "failed" | "cancelled")
 }
 
-fn build_input(
+pub(super) fn build_input(
     connection: &Connection,
     course_id: &str,
     lesson_id: &str,
@@ -579,6 +664,7 @@ struct Draft {
     objectives: Vec<String>,
     summary: String,
     sections: Vec<Section>,
+    quiz: Option<Vec<QuizQuestion>>,
 }
 
 #[derive(Deserialize)]
@@ -589,7 +675,7 @@ struct Section {
     evidence_ids: Vec<String>,
 }
 
-fn verify_draft(result: &Value, input: &Value) -> Result<()> {
+fn verify_draft(result: &Value, input: &Value, include_quiz: bool) -> Result<()> {
     let draft = Draft::deserialize(result).map_err(|_| INVALID_DRAFT)?;
     let evidence: HashSet<_> = input["cues"]
         .as_array()
@@ -621,5 +707,111 @@ fn verify_draft(result: &Value, input: &Value) -> Result<()> {
             return Err(INVALID_DRAFT.into());
         }
     }
+    let valid_quiz = if include_quiz {
+        draft
+            .quiz
+            .as_deref()
+            .is_some_and(|quiz| validate_quiz(quiz, &evidence))
+    } else {
+        result.get("quiz").is_none()
+    };
+    if !valid_quiz {
+        return Err(INVALID_DRAFT.into());
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_checkpoint_keeps_both_request_flags_until_terminal_reset() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("library.sqlite3");
+        let library = Library::initialize(path.clone()).unwrap();
+        let course = library
+            .create_course(
+                serde_json::from_value(json!({
+                    "title": "Quiz checkpoints",
+                    "creator": "Fixture",
+                    "youtubeUrl": "https://www.youtube.com/watch?v=abcdefghijk",
+                    "chapters": [{"title": "First", "startSeconds": 0, "endSeconds": 60}]
+                }))
+                .unwrap(),
+                None,
+            )
+            .unwrap();
+        let id = &course.summary.id;
+        let lesson = &course.lessons[0].id;
+        let project = "https://abcdefghijklmnopqrst.supabase.co";
+        let user = Uuid::new_v4().to_string();
+        let checkpoint = library
+            .prepare_generation_checkpoint_with_features(id, lesson, project, &user, true, true)
+            .unwrap();
+        assert!(checkpoint.include_context && checkpoint.include_quiz);
+        drop(library);
+
+        let reopened = Library::initialize(path).unwrap();
+        assert_eq!(
+            reopened
+                .prepare_generation_checkpoint(id, lesson, project, &user)
+                .unwrap(),
+            checkpoint,
+        );
+        reopened
+            .save_generation_checkpoint(
+                id,
+                lesson,
+                project,
+                &user,
+                &checkpoint.idempotency_key,
+                &json!({
+                    "id": Uuid::new_v4().to_string(),
+                    "status": "failed", "attempts": 1, "retryAt": null, "result": null
+                }),
+            )
+            .unwrap();
+        let restarted = reopened
+            .prepare_generation_checkpoint_with_context(id, lesson, project, &user, true)
+            .unwrap();
+        assert_ne!(restarted.idempotency_key, checkpoint.idempotency_key);
+        assert!(restarted.include_context && !restarted.include_quiz);
+    }
+
+    #[test]
+    fn draft_checks_negotiated_quiz_shape_and_only_chapter_evidence() {
+        let input = json!({
+            "cues": [{"id": "chapter-cue"}],
+            "context": {"before": [{"id": "neighbor-cue"}], "after": []}
+        });
+        let mut draft = json!({
+            "title": "Lesson", "summary": "Summary", "objectives": ["Objective"],
+            "sections": [{"heading": "Part", "body": "Text", "evidenceIds": ["chapter-cue"]}]
+        });
+        assert!(verify_draft(&draft, &input, false).is_ok());
+        assert!(verify_draft(&draft, &input, true).is_err());
+        draft["quiz"] = Value::Null;
+        assert!(verify_draft(&draft, &input, false).is_err());
+        assert!(verify_draft(&draft, &input, true).is_err());
+        draft["quiz"] = json!([]);
+        assert!(verify_draft(&draft, &input, true).is_ok());
+
+        let questions: Vec<_> = (1..=3)
+            .map(|ordinal| {
+                json!({
+                    "prompt": format!("Question {ordinal}"),
+                    "options": ["One", "Two", "Three", "Four"],
+                    "correctIndex": 0,
+                    "explanation": "Supported by the chapter.",
+                    "evidenceIds": ["chapter-cue"]
+                })
+            })
+            .collect();
+        draft["quiz"] = json!(questions);
+        assert!(verify_draft(&draft, &input, true).is_ok());
+        assert!(verify_draft(&draft, &input, false).is_err());
+        draft["quiz"][0]["evidenceIds"] = json!(["neighbor-cue"]);
+        assert!(verify_draft(&draft, &input, true).is_err());
+    }
 }
