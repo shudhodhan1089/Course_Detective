@@ -148,6 +148,10 @@ $report = [ordered]@{
     stage = 'prerequisites'
     buildInstaller = [bool]$BuildInstaller
     buildProfile = $buildProfile
+    productVersion = $null
+    windowsVersion = [Environment]::OSVersion.Version.ToString()
+    architecture = $env:PROCESSOR_ARCHITECTURE
+    webView2Version = $null
     installer = $null
     playback = 'not_requested'
     appLaunch = 'not_requested'
@@ -169,6 +173,8 @@ try {
     }
     $target = 'x86_64-pc-windows-msvc'
     $desktop = Join-Path $PSScriptRoot 'apps\desktop'
+    $config = Get-Content -Raw -LiteralPath (Join-Path $desktop 'src-tauri\tauri.conf.json') | ConvertFrom-Json
+    $report.productVersion = $config.version
     $manifest = Join-Path $desktop 'src-tauri\Cargo.toml'
     $cargoConfig = Get-Content -Raw -LiteralPath $manifest
     if ($cargoConfig -notmatch '(?m)^rust-version\s*=\s*"([^"]+)"') {
@@ -191,8 +197,9 @@ try {
         $webView = Find-WebView2
     }
     if (-not $webView) { throw 'The WebView2 Runtime installation could not be verified. Restart Windows if prompted and rerun.' }
+    $report.webView2Version = $webView.ToString()
 
-    Write-Host "Windows $([Environment]::OSVersion.Version), architecture $env:PROCESSOR_ARCHITECTURE, WebView2 $webView"
+    Write-Host "Windows $($report.windowsVersion), architecture $($report.architecture), WebView2 $($report.webView2Version)"
     Invoke-Check 'Node.js version' $node @('--version')
     Initialize-WindowsBuildTools
     Initialize-Rust "stable-$target" $minimumRust
@@ -201,10 +208,10 @@ try {
     # Use the same target directory for native checks, Tauri builds, and artifact lookup.
     $env:CARGO_TARGET_DIR = Join-Path $desktop 'src-tauri\target'
     $outputDirectory = Join-Path $env:CARGO_TARGET_DIR "$target\$buildProfile"
-    $application = Join-Path $outputDirectory 'CousreDetective.exe'
-    $runningBuild = Get-Process -Name CousreDetective -ErrorAction SilentlyContinue |
+    $application = Join-Path $outputDirectory "$($config.mainBinaryName).exe"
+    $runningBuild = Get-Process -Name $config.mainBinaryName -ErrorAction SilentlyContinue |
         Where-Object Path -eq $application
-    if ($runningBuild) { throw 'Close the running CousreDetective verification build so Windows can replace its executable.' }
+    if ($runningBuild) { throw "Close the running $($config.productName) verification build so Windows can replace its executable." }
 
     $unitTests = @(Get-ChildItem -LiteralPath 'tests\unit' -File -Recurse |
         Where-Object Name -match '\.test\.(?:mjs|ts)$' |
@@ -237,12 +244,15 @@ try {
     }
     Write-Host "Built desktop application at $application"
     if ($BuildInstaller) {
-        $config = Get-Content -Raw (Join-Path $desktop 'src-tauri\tauri.conf.json') | ConvertFrom-Json
         $installer = Join-Path $outputDirectory "bundle\nsis\$($config.productName)_$($config.version)_x64-setup.exe"
         if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw "NSIS installer missing at $installer." }
         Write-Host "Built unsigned installer at $installer"
         $hash = Get-FileHash -LiteralPath $installer -Algorithm SHA256
-        $report.installer = [ordered]@{ name = Split-Path -Leaf $installer; sha256 = $hash.Hash }
+        $report.installer = [ordered]@{
+            name = Split-Path -Leaf $installer
+            path = Resolve-Path -LiteralPath $installer -Relative
+            sha256 = $hash.Hash
+        }
         $hash | Format-List | Out-Host
     }
 

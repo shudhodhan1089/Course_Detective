@@ -185,7 +185,7 @@ impl Library {
         let version: i64 =
             transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if !(0..=SCHEMA_VERSION).contains(&version) {
-            return Err("This library requires a newer version of CousreDetective.".into());
+            return Err("This library requires a newer version of CourseDetective.".into());
         }
         if version < 1 {
             transaction.execute_batch(include_str!("../migrations/001_local_library.sql"))?;
@@ -1194,6 +1194,24 @@ mod tests {
             .latest_generation_draft(id, lesson)
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn a_new_library_starts_empty_while_an_existing_library_keeps_its_courses() {
+        let existing_profile = tempfile::tempdir().unwrap();
+        let existing_path = existing_profile.path().join("library.sqlite3");
+        let existing = Library::initialize(existing_path.clone()).unwrap();
+        let saved_id = existing.create_course(course(), None).unwrap().summary.id;
+        drop(existing);
+
+        let fresh_profile = tempfile::tempdir().unwrap();
+        let fresh = Library::initialize(fresh_profile.path().join("library.sqlite3")).unwrap();
+        assert!(fresh.list_courses().unwrap().is_empty());
+
+        let reopened = Library::initialize(existing_path).unwrap();
+        let courses = reopened.list_courses().unwrap();
+        assert_eq!(courses.len(), 1);
+        assert_eq!(courses[0].id, saved_id);
     }
 
     #[test]

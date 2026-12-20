@@ -141,7 +141,7 @@ pub async fn export_course(
             &app,
             label,
             extension,
-            &format!("CousreDetective-course.{extension}"),
+            &format!("CourseDetective-course.{extension}"),
             || library.export_course(&course_id, format),
         )
     })
@@ -160,7 +160,7 @@ pub async fn export_sync_layout(
             &app,
             "Sync layout",
             "json",
-            "CousreDetective-layout.json",
+            "CourseDetective-layout.json",
             || library.export_sync_layout(&course_id),
         )
     })

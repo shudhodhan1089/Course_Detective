@@ -1,8 +1,8 @@
-# CousreDetective
+# CourseDetective
 
 > Videos are large and learning is a journey
 
-CousreDetective is an in-development macOS and Windows learning app. This checkout contains the Phase 1 local desktop library and the Phase 0 feasibility probes. Current verification results are in [docs/DECISIONS.md](docs/DECISIONS.md).
+CourseDetective is a macOS and Windows learning app with offline study tools and optional Free cloud features. Current release verification is recorded in [docs/DECISIONS.md](docs/DECISIONS.md).
 
 - [Master specification](CousreDetective-PLAN.md)
 - [Agent assignments and phase gates](PLAN.md)
@@ -22,6 +22,8 @@ npm run dev
 ```
 
 Create a local course with a YouTube video URL, creator attribution and one or more timestamped chapter ranges. You can attach an authorized SRT or WebVTT file from your computer. Course data, caption evidence and progress are stored locally in SQLite.
+
+On macOS, the Apple silicon and universal releases open the same local library for your macOS account. To test an empty first launch, open the ZIP in a separate macOS user account. [First-launch and upgrade checks](docs/installed-app-acceptance.md#check-first-launch-and-upgrade-on-macos)
 
 When creating a course, choose **Enter times** for manual chapters or **Plan from captions** to create bounded chapters from an authorized SRT or WebVTT file. Planning runs on the device and saves the chapters with their source captions. The **Cloud lesson draft** panel lets you queue and generate a draft for each chapter after signing in and granting consent. Open the timestamp on a saved draft to read the cited caption, or replay the cited span while connected to YouTube. [Cloud workflow and verification](supabase/README.md)
 
@@ -63,9 +65,9 @@ For final acceptance, open PowerShell in the latest project checkout on Windows 
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\verify-windows.ps1 -FinalProduct -NoLaunch
 ```
 
-The first run can take several minutes. The verifier reuses installed tools and uses WinGet for missing Node.js, WebView2, Rustup and Visual Studio C++ build tools. It downloads the Rust compiler in the verification terminal after installing Rustup, so its status appears in the verification log. It loads the C++ and Rust environments, restores locked dependencies, discovers the Node unit tests, runs the Rust tests and lint checks, type-checks the frontend, and builds the Tauri app. The verification run can build without Supabase or Gemini credentials. A separate hosted acceptance pass exercises real cloud features.
+The first run can take several minutes. The verifier reuses installed tools and uses WinGet for missing Node.js, WebView2, Rustup and Visual Studio C++ build tools. It downloads the Rust compiler in the verification terminal after installing Rustup, so its status appears in the verification log. It loads the C++ and Rust environments, restores locked dependencies, discovers the Node unit tests, runs the Rust tests and lint checks, type-checks the frontend, and builds the Tauri app. The release build uses only the public Supabase project reference and publishable key. A separate hosted acceptance pass exercises real cloud features.
 
-- `-FinalProduct` builds the unsigned release NSIS installer. The log lists its path and the summary contains its name and SHA-256. Open the installer from the resulting `bundle\nsis` folder to test the installed product.
+- `-FinalProduct` builds the unsigned release NSIS installer. `summary.json` records its repo-relative path and SHA-256, plus the app, Windows and WebView2 versions. Open the installer at that path to test the installed product.
 - Omit `-FinalProduct` for a debug build. Use `-BuildInstaller` if you need a debug installer.
 - Omit `-NoLaunch` to smoke-test startup of the built executable before installing.
 - Add `-IncludePlaybackProbe` to also build and run the Phase 0 WebView2 probe. Click **Play test segment** and close the probe after `SEGMENT_PASS`. With `-NoLaunch`, this option only builds the probe.

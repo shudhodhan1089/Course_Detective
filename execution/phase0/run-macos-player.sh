@@ -4,7 +4,7 @@ set -eu
 probe_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo_dir=$(CDPATH='' cd -- "$probe_dir/../.." && pwd)
 output_dir="$repo_dir/.tmp/phase0"
-app="$output_dir/CousreDetective Playback Probe.app"
+app="$output_dir/CourseDetective Playback Probe.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$output_dir/modules"
 cp "$probe_dir/player.html" "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -13,7 +13,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <plist version="1.0"><dict>
   <key>CFBundleExecutable</key><string>PlaybackProbe</string>
   <key>CFBundleIdentifier</key><string>com.hackthrough.cousredetective.probe</string>
-  <key>CFBundleName</key><string>CousreDetective Playback Probe</string>
+  <key>CFBundleName</key><string>CourseDetective Playback Probe</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>1</string>
 </dict></plist>

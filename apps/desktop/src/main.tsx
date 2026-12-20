@@ -62,7 +62,7 @@ function App() {
       <aside className="sidebar">
         <button className="brand" type="button" onClick={() => setScreen({ kind: "dashboard" })}>
           <span className="brand-mark"><Trees size={22} aria-hidden /></span>
-          <span>CousreDetective</span>
+          <span>CourseDetective</span>
         </button>
         <nav aria-label="Main navigation">
           <button type="button" aria-current={screen.kind === "dashboard" ? "page" : undefined} onClick={() => setScreen({ kind: "dashboard" })}><House size={18} aria-hidden /> Dashboard</button>

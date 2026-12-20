@@ -11,7 +11,7 @@ use super::{
 pub(crate) const MAX_SYNC_LAYOUT_BYTES: usize = 1024 * 1024;
 const FORMAT_VERSION: u32 = 1;
 const TOO_LARGE: &str = "This course layout exceeds the 1 MiB transfer limit.";
-const INVALID_LAYOUT: &str = "This file is not a supported CousreDetective course layout.";
+const INVALID_LAYOUT: &str = "This file is not a supported CourseDetective course layout.";
 const COLLISION: &str =
     "This layout conflicts with a course or chapter already in the local library.";
 

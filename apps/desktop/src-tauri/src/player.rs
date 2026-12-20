@@ -80,7 +80,7 @@ async fn open_player(app: AppHandle, page: Url) -> Result<(), String> {
                 PLAYER_LABEL,
                 WebviewUrl::CustomProtocol("about:blank".parse().expect("static blank URL")),
             )
-            .title("CousreDetective — Lesson video")
+            .title("CourseDetective — Lesson video")
             .inner_size(780.0, 580.0)
             .min_inner_size(288.0, 300.0)
             .visible(false)

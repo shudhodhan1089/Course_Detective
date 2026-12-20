@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "CousreDetective",
+  "productName": "CourseDetective",
   "version": "0.1.0",
   "identifier": "com.hackthrough.cousredetective",
-  "mainBinaryName": "CousreDetective",
+  "mainBinaryName": "CourseDetective",
   "build": {
     "beforeDevCommand": "npm run dev:frontend",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
   "app": {
     "windows": [{
       "label": "main",
-      "title": "CousreDetective",
+      "title": "CourseDetective",
       "width": 1240,
       "height": 800,
       "minWidth": 680,

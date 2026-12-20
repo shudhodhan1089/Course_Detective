@@ -301,7 +301,7 @@ pub async fn cloud_sign_in(
     input: SignInInput,
 ) -> Result<SessionView, String> {
     if cloud_connection_mode() != "developer" {
-        return Err("Use your CousreDetective account to sign in.".to_owned());
+        return Err("Use your CourseDetective account to sign in.".to_owned());
     }
     let project = project_url(&input.project_url)?;
     let key = publishable_key(&input.publishable_key)?;

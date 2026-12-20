@@ -71,7 +71,7 @@ select cron.schedule(
 
 The Free test backend is already deployed for the two approved preview accounts. Use the latest managed Apple silicon test build and sign in with one of those accounts. The build supplies the cloud configuration.
 
-1. Quit any open copy of CousreDetective. From the project root, run `open apps/desktop/src-tauri/target/debug/bundle/macos/CousreDetective.app`.
+1. Quit any open copy of CourseDetective. From the project root, run `open apps/desktop/src-tauri/target/release/bundle/macos/CourseDetective.app`.
 2. Reuse the captionless NASA course, or choose **New course** and paste the [NASA launch-poll video URL](https://www.youtube.com/watch?v=KKuYKc4x5xc). Enter `NASA Launch Poll` for the course title and `NASA` for the creator. Choose **Enter times** and name the chapter `Launch poll`. Set its start to `0:05` and end to `0:55`. Leave **Captions** empty and select **Save course**.
 3. Open **Launch poll → Cloud study tools**. Sign out and back in if already signed in so the app refreshes preview access. Accept the video analysis consent, select **Analyze video window** and wait for **AI-derived evidence saved for 0:05–0:55**.
 4. Accept the separate draft consent, choose **Queue draft**, then choose **Generate draft**. Wait for **Draft ready**. If a Free quota pause appears, use **Resume generation** on that job when the displayed retry time arrives.

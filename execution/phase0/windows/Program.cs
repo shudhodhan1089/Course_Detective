@@ -21,7 +21,7 @@ internal static class Program
             ApplicationConfiguration.Initialize();
             using var window = new Form
             {
-                Text = "CousreDetective playback probe",
+                Text = "CourseDetective playback probe",
                 ClientSize = new Size(780, 620),
                 MinimumSize = new Size(288, 260)
             };

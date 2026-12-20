@@ -85,5 +85,5 @@ fn main() {
             player::open_lesson_player,
         ])
         .run(tauri::generate_context!())
-        .expect("CousreDetective could not start");
+        .expect("CourseDetective could not start");
 }

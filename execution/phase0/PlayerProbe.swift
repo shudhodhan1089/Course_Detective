@@ -54,7 +54,7 @@ final class PlayerProbe: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         )
         self.window = window
         window.minSize = NSSize(width: 288, height: 260)
-        window.title = "CousreDetective playback probe"
+        window.title = "CourseDetective playback probe"
         window.contentView = webView
         window.center()
         window.makeKeyAndOrderFront(nil)

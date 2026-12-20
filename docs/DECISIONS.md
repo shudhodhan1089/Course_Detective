@@ -272,3 +272,35 @@ The Apple silicon verification ran on macOS 27.3 with 16 GB of RAM. The session 
 ### Live duration lookup passed
 
 After the operator saved the restricted YouTube key, the deployed Free function returned HTTP 200 for NASA's Mars 2020 launch-poll clip with a 56-second duration and the original creator. The actual managed macOS lookup command returned the same duration. The desktop form fixture used that live response to fill `0:56` and save four 14-second chapters without a caption file. Verified the existing release bundle's signature. Confirmation in the installed app window remains open. No Gemini requests were made. [NASA test video](https://www.youtube.com/watch?v=KKuYKc4x5xc)
+
+## CourseDetective rename
+
+Renamed the displayed product, desktop packages, binaries, player, export filenames, verification tools and release instructions to **CourseDetective**. Kept the existing Tauri application identifier so the renamed build finds the same SQLite library and WebView data directory. The managed build uses the existing Supabase project and configuration keys. The Windows verifier reads the artifact names from Tauri configuration.
+
+All 64 native tests and 65 Node tests passed. Built and signature-checked the renamed Apple silicon release bundle and verified its archive and checksum. Compared the new and previous bundle identifiers and verified hosted sign-in and authenticated capabilities with a disposable user, then removed that user. The session lacked Computer Use permissions for the installed Mac duration check. Windows installer execution remains part of final acceptance. [Tauri application identifier](https://v2.tauri.app/reference/config/#identifier)
+
+The operator subsequently confirmed that automatic lookup in the installed CourseDetective Mac app displayed `0:56` for the NASA test clip.
+
+## Phase 5 universal macOS release preview
+
+The Intel Rust target finished installing on retry. Built the managed macOS `0.1.0` preview with both `arm64` and `x86_64`, retaining the existing application identifier. Verified the ZIP checksum, both executable architectures, and the ad-hoc signature of the extracted bundle. The executable linked only system dynamic libraries. The bundle contained no video, audio or local AI model files. All 64 optimized Intel-targeted native tests passed on Apple silicon under Rosetta. The preview uses local signing and has no notarization. [Local preview ZIP](../.tmp/phase5/release/CourseDetective-0.1.0-macos-universal.zip)
+
+Installed-app startup, idle memory, playback memory and interactive Intel verification remain open. Computer Use was unavailable on the verification host. Windows installed-app verification stays with the final build. A read-only hosted Auth check confirmed email signup is enabled and confirmation is required. The operator deferred the SMTP setup and external confirmation email test. This verification used no Gemini quota. [Installed-app acceptance](installed-app-acceptance.md) · [Managed release](managed-cloud-release.md)
+
+The operator subsequently passed playback, browser fallback and offline reopening in the installed universal Mac preview. All three startup times were under one second against the three-second target. Reported peak playback memory was about 337 MB against the 500 MB target. Steady idle memory, WebKit process attribution and the running architecture were not reported. Installed Intel runtime and final Windows acceptance remain open.
+
+### Hosted signup and first-launch behavior
+
+The operator configured SMTP and reported that signup worked from the installed macOS app. They also confirmed that both Mac packages reopen the existing courses on the same account. The bundles share one application identifier, and the app opens its SQLite database in that account's application data directory. The release ZIPs passed archive, checksum and package-content checks. Neither contained a library database, video, audio or model files. The new SQLite regression passed for both a fresh data directory and reopening an existing one. [First-launch and upgrade checks](installed-app-acceptance.md#check-first-launch-and-upgrade-on-macos)
+
+All 65 Node tests and all 65 optimized Rust tests on each macOS architecture passed, with the Intel suite running under Rosetta. The sandbox blocked native test loopback sockets and the PostgreSQL shared-memory fixture. Both suites passed with local permissions. Rust formatting, Clippy, frontend and Edge Function type checks, disposable PostgreSQL assertions, and a simulation of the final Windows verifier with the renamed installer also passed. Computer Use was unavailable. A packaged first launch in an unused macOS account, idle memory with WebKit attribution, interactive Intel acceptance and the final native Windows run remain open.
+
+### Apple silicon release scope
+
+The operator deferred Intel macOS releases. The current Mac release candidate is the Apple silicon `0.1.0` preview. On arm64 macOS 27.3, verified the ZIP SHA-256, extracted bundle signature and arm64 executable. The extracted app contained no local library database, media or model files. The native fresh-library and reopen regression passed again. First launch from a fresh macOS account and idle dashboard memory remain pending. Computer Use permission was unavailable and there was no running CourseDetective process to sample. [Apple silicon ZIP](../.tmp/phase5/release/CourseDetective-0.1.0-macos-arm64.zip) · [Installed-app checks](installed-app-acceptance.md)
+
+The operator then opened the packaged Apple silicon build in a fresh macOS account and saw an empty library. The idle Activity Monitor screenshot shows 35.0 MB for the app, 13.8 MB for Graphics and Media, 5.5 MB for Networking and 54.6 MB for the Tauri WebView. The visible app and helper rows total 108.9 MB against a target of under 200 MB.
+
+### Final Windows verification handoff
+
+The final verifier now writes the app, Windows and WebView2 versions, CPU architecture, and the installer's checkout-relative path and SHA-256 to `summary.json`. The PowerShell test on macOS simulated prerequisite installation and the renamed NSIS build. It verified the installer path and digest, rejected missing managed configuration and left hosted and installed-app checks pending. All 65 Node tests and frontend type checking also passed. The real installer build and installed-app run require Windows x64. [Windows verifier](../README.md#one-command-windows-verification)

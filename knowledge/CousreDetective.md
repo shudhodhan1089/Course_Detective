@@ -1,8 +1,13 @@
-# CousreDetective project memory
+---
+aliases:
+  - CourseDetective
+---
+
+# CourseDetective project memory
 
 > Videos are large and learning is a journey
 
-CousreDetective is a macOS and Windows learning application with the Forest Journey theme. Both platforms passed the Phase 1 manual checks for caption import, playback, browser fallback and offline data retention. The first live Phase 2 draft reached **Draft ready**, reopened offline on the Mac and recovered after reconnecting. See [[Free cloud and account retention]] for cloud verification and [[Desktop architecture]] for the current Phase 3 study tools.
+CourseDetective is a macOS and Windows learning application with the Forest Journey theme. Both platforms passed the Phase 1 manual checks for caption import, playback, browser fallback and offline data retention. The first live Phase 2 draft reached **Draft ready**, reopened offline on the Mac and recovered after reconnecting. See [[Free cloud and account retention]] for cloud verification and [[Desktop architecture]] for the current Phase 3 study tools.
 
 - [[Phase 0 evidence and open checks]] records what passed and what would close the current gate.
 - [[Desktop architecture]] covers the three-layer design, native runtime, local database and interface.
@@ -39,7 +44,7 @@ CousreDetective is a macOS and Windows learning application with the Forest Jour
   - The operator confirmed the original splitter worked. Verified locally with an official metadata response fixture and an offline manual duration fallback. Saved ranges play the original video. See [[Source evidence and video playback]].
 - [x] Deploy the official YouTube duration lookup function to Supabase Free and configure managed builds to use their packaged project for it. The hosted function rejects invalid video IDs and returns `METADATA_DISABLED` without a key.
 - [x] Verify live YouTube duration lookup after the operator saves the restricted key. Supabase Free and the managed native macOS command returned 56 seconds for the NASA clip. The desktop form used that response to split it into four 14-second chapters.
-- [ ] Confirm the automatic duration field in the installed macOS app. [Installed-app checklist](../docs/installed-app-acceptance.md#check-the-local-learning-flow)
+- [x] The operator confirmed that the installed Mac app under the new **CourseDetective** name automatically filled in `0:56` for the NASA clip. [Installed-app checklist](../docs/installed-app-acceptance.md#check-the-local-learning-flow)
 - [x] Let learners add authorized captions to an existing link-only course without rebuilding its chapters or losing progress.
 - [x] Run one live Gemini Free request with a public YouTube URL as the video input. It returned the two expected spoken answers and declined the unsupported question.
 - [x] The operator confirmed that the short NASA clip had no captions and both 0:09 and 0:47 matched playback. See [[Source evidence and video playback#YouTube link analysis without caption upload]].
@@ -65,18 +70,24 @@ Use the [macOS hosted acceptance checklist](../docs/macos-phase-3-4-acceptance.m
 
 ## Phase 5 and managed release
 
+The current macOS release scope is Apple silicon. Intel and universal release acceptance are deferred at the operator's request. Earlier build and test results remain recorded below.
+
 - [x] Ship the learner account UI with managed sign-in and email-confirmation signup. The build maintainer supplies the app's public project configuration.
 - [x] Add active-draft recovery, chapter navigation and confirmed cancellation for generation conflicts.
 - [x] Deploy the hosted recovery migration and updated Edge Function to the Free development project. Verified the signed-in active-job endpoint with a disposable account.
 - [x] Run the 10-minute, two-hour, ten-hour and 100-hour transcript tests. Verify keyboard navigation, visible focus, reduced motion and both Forest themes in desktop UI fixtures.
-- [x] Build and signature-check the managed Apple silicon macOS release candidate. Verify the archive and record its SHA-256. This is an ad-hoc-signed test package.
-- [ ] Complete Intel macOS packaging and record runtime verification on a supported host. The Rust target download timed out during this release pass.
-- [ ] Measure native dashboard startup and idle and playback memory with the installed app. [Final acceptance checklist](../docs/installed-app-acceptance.md#record-performance-and-outcomes)
-- [ ] Configure a Free Auth SMTP sender and verify confirmation delivery to an authorized external inbox. [Managed release](../docs/managed-cloud-release.md)
+- [x] Build and signature-check the managed Apple silicon macOS release candidate. Rechecked the extracted arm64 `0.1.0` bundle, archive SHA-256 and absence of bundled library, media and model files. This is an ad-hoc-signed test package. [Apple silicon ZIP](../.tmp/phase5/release/CourseDetective-0.1.0-macos-arm64.zip)
+- [x] Build the universal macOS `0.1.0` preview for Apple silicon and Intel. Verified both executable architectures, the ad-hoc signature after extraction, and the ZIP checksum. All 64 Intel-targeted Rust tests passed under Rosetta. [Local preview ZIP](../.tmp/phase5/release/CourseDetective-0.1.0-macos-universal.zip)
+- [x] The operator verified playback, timestamped browser fallback and offline reopening in the installed macOS universal `0.1.0` preview. All three reported dashboard launches were under 1 second against a target of under 3 seconds. Reported peak playback memory was about 337 MB against a target of under 500 MB.
+- [x] Idle dashboard memory passed on the Apple silicon build. The operator's Activity Monitor screenshot shows 35.0 MB for CourseDetective, 13.8 MB for Graphics and Media, 5.5 MB for Networking and 54.6 MB for tauri://localhost. The visible app total was 108.9 MB against a 200 MB target. [Final acceptance checklist](../docs/installed-app-acceptance.md#record-performance-and-outcomes)
+- [x] The operator configured SMTP and confirmed the signup flow worked in the installed macOS app. [Free SMTP setup](../docs/managed-cloud-release.md#verify-public-signup-email)
+- [x] The operator observed that switching between the Apple silicon and universal bundles on the same macOS account retained the existing courses. Both bundles use one app identifier and keep the library outside the ZIP. [First launch and upgrade checks](../docs/installed-app-acceptance.md#check-first-launch-and-upgrade-on-macos)
+- [x] The operator verified that the packaged Apple silicon build opened to an empty library on a fresh macOS user account. The native regression also verified fresh libraries and retention of existing courses.
+- [x] Simulate the final Windows verifier with the renamed installer. Verified summary paths, installer SHA-256, app version, Windows version and WebView2 version. [One-command verifier](../README.md#one-command-windows-verification)
 - [ ] Run the final Windows x64 verifier and test the installed release candidate. [Final acceptance checklist](../docs/installed-app-acceptance.md)
 
-## Tomorrow's target
+## CourseDetective rename
 
-- [ ] Rename the project and app to **CourseDetective**. Update the name in the master plan, app interface, packaging and release documentation. Verify that existing learners can still open their local libraries and sign in after the rename.
+- [x] Rename the project and app to **CourseDetective** in the master plan, app interface, packaging and release documentation. The rebuilt macOS bundle uses the existing application identifier and managed project. Native library regression tests and hosted sign-in with a disposable user passed. The operator verified live duration lookup in the renamed app.
 
 The [master specification](../CousreDetective-PLAN.md) defines the product requirements. The [directives](../directives/architecture.md) govern operations, and the [decision log](../docs/DECISIONS.md) preserves verification history.
