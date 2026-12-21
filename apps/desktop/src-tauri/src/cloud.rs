@@ -24,6 +24,7 @@ use crate::library::{
 };
 
 pub mod account;
+pub mod chapter_chunks;
 mod managed_auth;
 pub mod recovery;
 pub mod sync;
@@ -119,6 +120,7 @@ struct GenerationCapabilities {
     tutor_v1: bool,
     video_tutor_v1: bool,
     video_evidence_v1: bool,
+    chunk_result_ack_v1: bool,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -165,6 +167,7 @@ pub struct GenerationReply {
 pub struct CourseGenerationView {
     session_revision: u64,
     progress: CourseGenerationProgress,
+    advanced: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -654,6 +657,7 @@ pub async fn course_generation_status(
     Ok(CourseGenerationView {
         session_revision: revision,
         progress,
+        advanced: false,
         error: None,
     })
 }
@@ -706,12 +710,29 @@ async fn run_course_step(
     let mut view = CourseGenerationView {
         session_revision: revision,
         progress,
+        advanced: false,
         error: None,
     };
     let Some(next) = view.progress.next.as_ref().filter(|next| !next.waiting) else {
         return Ok(view);
     };
     let lesson_id = next.lesson_id.clone();
+    if chapter_chunks::progress(library, &course_id, &lesson_id, &session)
+        .await?
+        .is_some()
+    {
+        let progress = chapter_chunks::step(
+            cloud, library, &course_id, &lesson_id, revision, &session, false,
+        )
+        .await?;
+        view.advanced = matches!(progress.status, "running" | "ready");
+        if matches!(progress.status, "paused" | "blocked") {
+            view.error = progress.message;
+        }
+        view.progress = course_progress(library, &course_id, &session).await?;
+        cloud.confirm_session(revision)?;
+        return Ok(view);
+    }
     let step = |action| {
         generation(
             cloud,

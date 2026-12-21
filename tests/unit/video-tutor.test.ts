@@ -31,6 +31,7 @@ function fixture(
     allowed = true,
     free = true,
     preempted = false,
+    clip = window,
     output = () => interaction(modelReply),
   } = {},
 ) {
@@ -57,10 +58,14 @@ function fixture(
         });
       }
       const body = JSON.parse(String(request?.body));
-      if (parsed.pathname.endsWith("/reserve_video_tutor_request")) {
+      if (
+        parsed.pathname.endsWith("/reserve_video_tutor_request") ||
+        parsed.pathname.endsWith("/reserve_video_evidence_request")
+      ) {
         assert.equal(body.p_user_id, user);
-        assert.equal(body.p_video_seconds, 50);
-        assert.ok(body.p_input_units > 50_000);
+        const seconds = Math.ceil((clip.endMs - clip.startMs) / 1_000);
+        assert.equal(body.p_video_seconds, seconds);
+        assert.ok(body.p_input_units > seconds * 1_000);
         assert.ok(!("p_input" in body));
         return Response.json(
           preempted
@@ -79,11 +84,11 @@ function fixture(
         assert.equal(body.store, false);
         assert.deepEqual(body.input, [{
           type: "video",
-          uri: `https://www.youtube.com/watch?v=${input.videoId}`,
+          uri: `https://www.youtube.com/watch?v=${clip.videoId}`,
           processing: {
             type: "static",
-            start_offset: "5.000s",
-            end_offset: "55.000s",
+            start_offset: `${(clip.startMs / 1_000).toFixed(3)}s`,
+            end_offset: `${(clip.endMs / 1_000).toFixed(3)}s`,
           },
         }, {
           type: "text",
@@ -111,7 +116,7 @@ function fixture(
           body: JSON.stringify(body),
         }),
       ),
-    sendEvidence: (body: unknown = { ...window, consent: true }) =>
+    sendEvidence: (body: unknown = { ...clip, consent: true }) =>
       handle(
         new Request(`${origin}/functions/v1/generation/video-evidence`, {
           method: "POST",
@@ -169,6 +174,9 @@ test("study evidence uses the approved video budget and validates the returned e
     client.calls.filter((call) => call === "/v1beta/interactions").length,
     1,
   );
+  assert.ok(
+    client.calls.includes("/rest/v1/rpc/reserve_video_evidence_request"),
+  );
   assert.equal(client.calls.at(-1), "retry:0");
   const outside = fixture({
     output: () =>
@@ -178,6 +186,47 @@ test("study evidence uses the approved video budget and validates the returned e
   assert.equal(outside.calls.at(-1), "retry:0");
 });
 
+test("video evidence near the end of a ten-hour source reserves only the requested window", async () => {
+  const clip = {
+    videoId: window.videoId,
+    startMs: 35_880_000,
+    endMs: 36_000_000,
+  };
+  const client = fixture({
+    clip,
+    output: () =>
+      interaction({
+        evidence: [{ seconds: 35_995, text: "Final worked example." }],
+      }),
+  });
+  const response = await client.sendEvidence();
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    evidence: [{
+      startMs: 35_989_000,
+      endMs: 36_000_000,
+      text: "Final worked example.",
+    }],
+  });
+  assert.equal(client.calls.at(-1), "retry:0");
+});
+
+test("video evidence reports provider overload separately from free quota", async () => {
+  const client = fixture({
+    output: () =>
+      Response.json({
+        error: { status: "UNAVAILABLE", message: "Private provider detail" },
+      }, { status: 503 }),
+  });
+  const response = await client.sendEvidence();
+  assert.equal(response.status, 502);
+  assert.equal(response.headers.get("retry-after"), null);
+  assert.deepEqual(await response.json(), {
+    error: { code: "PROVIDER_UNAVAILABLE" },
+  });
+  assert.equal(client.calls.at(-1), "retry:0");
+});
+
 test("video tutor is scoped to authenticated Free preview accounts and canonical windows", async () => {
   for (const options of [{ allowed: false }, { free: false }]) {
     const client = fixture(options);
@@ -185,7 +234,10 @@ test("video tutor is scoped to authenticated Free preview accounts and canonical
       (await (await client.capabilities()).json()).videoTutorV1,
       undefined,
     );
-    assert.equal((await client.send()).status, options.allowed === false ? 403 : 503);
+    assert.equal(
+      (await client.send()).status,
+      options.allowed === false ? 403 : 503,
+    );
     assert.ok(client.calls.every((url) => url === "/auth/v1/user"));
   }
   const client = fixture();
@@ -209,6 +261,9 @@ test("video tutor sends one excerpt and returns in-window citations or an absten
   const client = fixture();
   const answer = await client.send();
   assert.equal(answer.status, 200);
+  assert.ok(
+    client.calls.includes("/rest/v1/rpc/reserve_video_tutor_request"),
+  );
   assert.deepEqual(await answer.json(), {
     answer: modelReply.answer,
     citations: [{ startMs: 5_000, endMs: 17_000, text: "10 percent chance" }],

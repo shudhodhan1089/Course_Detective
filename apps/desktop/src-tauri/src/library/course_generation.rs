@@ -20,6 +20,15 @@ pub struct CourseGenerationChapter {
     pub retry_at: Option<String>,
     pub waiting: bool,
     pub has_job: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chunk_progress: Option<CourseChunkProgress>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CourseChunkProgress {
+    completed: usize,
+    total: usize,
 }
 
 impl Library {
@@ -55,7 +64,7 @@ impl Library {
             scope,
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        let next = transaction
+        let mut next = transaction
             .query_row(
                 "SELECT l.id, l.title, g.status, g.retry_at,
                         coalesce(julianday(g.retry_at) > julianday('now'), 0),
@@ -75,10 +84,24 @@ impl Library {
                         retry_at: row.get(3)?,
                         waiting: row.get(4)?,
                         has_job: row.get(5)?,
+                        chunk_progress: None,
                     })
                 },
             )
             .optional()?;
+        transaction.commit()?;
+        if let Some(chapter) = &mut next {
+            if let Some(progress) =
+                self.chunk_status(course_id, &chapter.lesson_id, &project, &user)?
+            {
+                chapter.waiting = progress.status == "paused";
+                chapter.retry_at = progress.retry_at;
+                chapter.chunk_progress = Some(CourseChunkProgress {
+                    completed: progress.completed,
+                    total: progress.total,
+                });
+            }
+        }
         Ok(CourseGenerationProgress { total, ready, next })
     }
 }
@@ -178,6 +201,7 @@ mod tests {
                 retry_at: None,
                 waiting: false,
                 has_job: false,
+                chunk_progress: None,
             }
         );
         let checkpoint = library
@@ -243,6 +267,7 @@ mod tests {
                 retry_at: Some(future_retry.to_owned()),
                 waiting: true,
                 has_job: true,
+                chunk_progress: None,
             }
         );
         let persisted = reopened

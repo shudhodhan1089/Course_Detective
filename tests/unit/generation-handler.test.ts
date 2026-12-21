@@ -50,8 +50,7 @@ const queued: Job = {
 function deps(patch: Partial<GenerationDependencies> = {}) {
   return {
     enabled: true,
-    authenticate: () => Promise.resolve(user),
-    aiAllowed: () => true,
+    authenticate: () => Promise.resolve({ userId: user, aiApproved: true }),
     create: () => Promise.resolve(queued),
     read: () => Promise.resolve(queued),
     reserve: () =>
@@ -141,6 +140,61 @@ test("production approval blocks all AI before job writes or reservations and al
   if (!legacy) throw new Error("expected gateway");
   const available = await (await generationHandler(legacy)(capability())).json();
   deepStrictEqual([available.tutorV1, available.videoTutorV1, available.videoEvidenceV1], [true, true, true]);
+});
+
+test("a rostered email automatically unlocks AI only when Supabase Auth confirms it", async () => {
+  const env: Record<string, string> = {
+    SUPABASE_URL: "https://abcdefghijklmnopqrst.supabase.co",
+    SUPABASE_ANON_KEY: "fixture-publishable",
+    SUPABASE_SERVICE_ROLE_KEY: "fixture-server",
+    COUSREDETECTIVE_GEMINI_API_KEY: "fixture-gemini",
+    COUSREDETECTIVE_GEMINI_RPM: "15",
+    COUSREDETECTIVE_GEMINI_TPM: "250000",
+    COUSREDETECTIVE_GEMINI_RPD: "500",
+    COUSREDETECTIVE_GEMINI_BILLING_UNLINKED: "true",
+    COUSREDETECTIVE_AI_APPROVED_EMAILS: "  other@example.test, Learner@Example.test ",
+  };
+  const confirmedAt = "2026-12-20T00:00:00Z";
+  let account = {
+    id: user,
+    email: "learner@example.test",
+    confirmed_at: confirmedAt,
+    email_confirmed_at: null as string | null,
+    user_metadata: { email: "learner@example.test", email_confirmed_at: confirmedAt },
+  };
+  let creates = 0;
+  const fetcher: typeof fetch = (url, options) => {
+    const path = new URL(String(url)).pathname;
+    if (path === "/auth/v1/user") return Promise.resolve(Response.json(account));
+    equal(path, "/rest/v1/rpc/create_generation_job");
+    equal(JSON.parse(String(options?.body)).p_user_id, user);
+    creates++;
+    return Promise.resolve(Response.json(queued));
+  };
+  const gateway = generationGateway((name) => env[name], fetcher);
+  if (!gateway) throw new Error("expected gateway");
+  const handle = generationHandler(gateway);
+  const capability = () => new Request(prefix.replace(/\/jobs$/, "/capabilities"), {
+    headers: { authorization: "Bearer sample.access.token" },
+  });
+  const enqueue = () => call("", "POST", { idempotencyKey: jobId, input });
+
+  equal((await handle(enqueue())).status, 403);
+  account = { ...account, email_confirmed_at: "invalid timestamp" };
+  equal((await handle(enqueue())).status, 403);
+  account = { ...account, email_confirmed_at: confirmedAt };
+  const { tutorV1, videoTutorV1, videoEvidenceV1 } = await (await handle(capability())).json();
+  deepStrictEqual([tutorV1, videoTutorV1, videoEvidenceV1], [true, true, true]);
+  equal((await handle(enqueue())).status, 200);
+  account = { ...account, email: "learner+alias@example.test" };
+  equal((await handle(enqueue())).status, 403);
+
+  account = { ...account, email: "learner@example.test" };
+  delete env.COUSREDETECTIVE_AI_APPROVED_EMAILS;
+  const revoked = generationGateway((name) => env[name], fetcher);
+  if (!revoked) throw new Error("expected gateway");
+  equal((await generationHandler(revoked)(enqueue())).status, 403);
+  equal(creates, 1);
 });
 
 test("video-derived drafts require preview access before enqueueing or spending quota", async () => {
@@ -248,7 +302,7 @@ test("generation capabilities are authenticated and do not need generation enabl
     authenticate: (token) => {
       equal(token, "sample.access.token");
       authentications++;
-      return Promise.resolve(user);
+      return Promise.resolve({ userId: user, aiApproved: true });
     },
     create: unexpected,
     read: unexpected,

@@ -105,16 +105,30 @@ impl Library {
         project: &str,
         user: &str,
     ) -> Result<Option<DraftLocation>> {
-        Ok(self.connect()?.query_row(
-            "SELECT c.id, l.id, c.title, l.title, g.idempotency_key
+        Ok(self
+            .connect()?
+            .query_row(
+                "SELECT c.id, l.id, c.title, l.title, x.idempotency_key
+             FROM chapter_chunks x JOIN chapter_chunk_runs r ON r.id = x.run_id
+             JOIN lessons l ON l.id = r.lesson_id JOIN courses c ON c.id = l.course_id
+             WHERE x.job_id = ?1 AND r.project = ?2 AND r.user_id = ?3
+             UNION ALL
+             SELECT c.id, l.id, c.title, l.title, g.idempotency_key
              FROM generation_checkpoints g JOIN lessons l ON l.id = g.lesson_id
-             JOIN courses c ON c.id = l.course_id WHERE g.job_id = ?1 AND g.project = ?2 AND g.user_id = ?3",
-            params![job_id, project, user],
-            |row| Ok(DraftLocation {
-                course_id: row.get(0)?, lesson_id: row.get(1)?, course_title: row.get(2)?,
-                lesson_title: row.get(3)?, idempotency_key: row.get(4)?,
-            }),
-        ).optional()?)
+             JOIN courses c ON c.id = l.course_id
+             WHERE g.job_id = ?1 AND g.project = ?2 AND g.user_id = ?3 LIMIT 1",
+                params![job_id, project, user],
+                |row| {
+                    Ok(DraftLocation {
+                        course_id: row.get(0)?,
+                        lesson_id: row.get(1)?,
+                        course_title: row.get(2)?,
+                        lesson_title: row.get(3)?,
+                        idempotency_key: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?)
     }
 
     pub fn generation_input(&self, course_id: &str, lesson_id: &str) -> Result<Value> {
@@ -135,12 +149,29 @@ impl Library {
         lesson_id: &str,
         evidence_ids: &[String],
     ) -> Result<Vec<Value>> {
-        // At most five sections with up to eight references each.
-        if evidence_ids.len() > 40 || evidence_ids.iter().any(|id| id.len() > 80) {
+        let chunked = evidence_ids.iter().all(|id| id.starts_with("chunk:"));
+        let limit = if chunked { 4_096 * 8 } else { 40 };
+        if evidence_ids.len() > limit || evidence_ids.iter().any(|id| id.len() > 80) {
             return Err(INVALID_DRAFT.into());
         }
         if evidence_ids.is_empty() {
             return Ok(Vec::new());
+        }
+        if chunked {
+            let db = self.connect()?;
+            let belongs: bool = db.query_row(
+                "SELECT EXISTS (SELECT 1 FROM lessons WHERE id = ?1 AND course_id = ?2)",
+                params![lesson_id, course_id],
+                |row| row.get(0),
+            )?;
+            if !belongs {
+                return Err(MISSING_LESSON.into());
+            }
+            return evidence_ids
+                .iter()
+                .map(|id| chunk_citation(&db, lesson_id, id))
+                .filter_map(|item| item.transpose())
+                .collect();
         }
         let video = evidence_ids.iter().all(|id| id.starts_with("video:"));
         let mut input = if video {
@@ -675,7 +706,7 @@ struct Section {
     evidence_ids: Vec<String>,
 }
 
-fn verify_draft(result: &Value, input: &Value, include_quiz: bool) -> Result<()> {
+pub(super) fn verify_draft(result: &Value, input: &Value, include_quiz: bool) -> Result<()> {
     let draft = Draft::deserialize(result).map_err(|_| INVALID_DRAFT)?;
     let evidence: HashSet<_> = input["cues"]
         .as_array()
@@ -719,6 +750,162 @@ fn verify_draft(result: &Value, input: &Value, include_quiz: bool) -> Result<()>
         return Err(INVALID_DRAFT.into());
     }
     Ok(())
+}
+
+pub(super) fn chunk_citation(db: &Connection, lesson: &str, id: &str) -> Result<Option<Value>> {
+    let Some((segment, position)) = id.strip_prefix("chunk:").and_then(|id| id.split_once(':'))
+    else {
+        return Ok(None);
+    };
+    let Ok(position) = position.parse::<usize>() else {
+        return Ok(None);
+    };
+    if Uuid::parse_str(segment).is_err() || position >= MAX_CUE_COUNT {
+        return Ok(None);
+    }
+    let path = format!("$.cues[{position}]");
+    let saved: Option<(String, bool)> = db
+        .query_row(
+            "SELECT json_extract(c.input, ?3), r.is_video
+             FROM chapter_chunks c JOIN chapter_chunk_runs r ON r.id = c.run_id
+             WHERE r.lesson_id = ?1 AND c.idempotency_key = ?2 AND c.status = 'ready'
+             AND json_extract(c.input, ?3 || '.id') = ?4",
+            params![lesson, segment, path, id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    saved
+        .map(|(cue, video)| {
+            let mut cue: Value = serde_json::from_str(&cue).map_err(|_| INVALID_DRAFT)?;
+            if video {
+                cue["aiDerived"] = Value::Bool(true);
+            }
+            Ok(cue)
+        })
+        .transpose()
+}
+
+pub(super) fn publish_chunk_draft(
+    db: &Connection,
+    run_id: &str,
+    lesson_id: &str,
+    project: &str,
+    user: &str,
+) -> Result<()> {
+    let drafts = super::chunk_generation::chunk_drafts(db, run_id)?;
+    if drafts.is_empty() {
+        return Ok(());
+    }
+    let (title, video, job_id, skipped): (String, bool, String, u32) = db.query_row(
+        "SELECT l.title, r.is_video,
+                (SELECT job_id FROM chapter_chunks WHERE run_id = r.id AND status = 'ready'
+                 ORDER BY position DESC LIMIT 1),
+                (SELECT count(*) FROM chapter_chunks WHERE run_id = r.id AND status = 'skipped')
+         FROM chapter_chunk_runs r JOIN lessons l ON l.id = r.lesson_id
+         WHERE r.id = ?1 AND r.lesson_id = ?2 AND r.project = ?3 AND r.user_id = ?4",
+        params![run_id, lesson_id, project, user],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
+    let result = assemble_chunk_draft(&title, &drafts, skipped)?;
+    db.execute(
+        &format!(
+            "INSERT INTO generation_checkpoints
+                (lesson_id, project, user_id, idempotency_key, job_id, status,
+                 result, updated_at, include_quiz, video_evidence)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'ready', ?6, {NOW}, 1, ?7)
+             ON CONFLICT (lesson_id, project, user_id) DO UPDATE SET
+                idempotency_key = excluded.idempotency_key, job_id = excluded.job_id,
+                status = 'ready', attempts = 0, retry_at = NULL, result = excluded.result,
+                updated_at = excluded.updated_at, include_context = 0, include_quiz = 1,
+                video_evidence = excluded.video_evidence
+             WHERE generation_checkpoints.status IN ('failed', 'cancelled')
+                OR generation_checkpoints.idempotency_key = excluded.idempotency_key"
+        ),
+        params![
+            lesson_id,
+            project,
+            user,
+            run_id,
+            job_id,
+            result.to_string(),
+            video
+        ],
+    )?;
+    Ok(())
+}
+
+fn assemble_chunk_draft(title: &str, drafts: &[(Value, Value)], skipped: u32) -> Result<Value> {
+    let summary_points = sample_positions(drafts.len(), 3)
+        .map(|index| drafts[index].1["summary"].as_str().ok_or(INVALID_DRAFT))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let mut summary = summary_points.join("\n\n");
+    if skipped > 0 {
+        summary.push_str(&format!("\n\nSegments without usable evidence: {skipped}."));
+    }
+    let mut objectives = Vec::new();
+    let mut seen_objectives = HashSet::new();
+    for index in sample_positions(drafts.len(), 5) {
+        for objective in drafts[index].1["objectives"]
+            .as_array()
+            .ok_or(INVALID_DRAFT)?
+        {
+            let text = objective.as_str().ok_or(INVALID_DRAFT)?;
+            if objectives.len() < 5 && seen_objectives.insert(text.to_lowercase()) {
+                objectives.push(objective);
+                break;
+            }
+        }
+    }
+    let sections = drafts.iter().map(|(input, draft)| {
+        let start = input["source"]["startMs"].as_i64().ok_or(INVALID_DRAFT)?;
+        let end = input["source"]["endMs"].as_i64().ok_or(INVALID_DRAFT)?;
+        let name = draft["title"].as_str().ok_or(INVALID_DRAFT)?;
+        let source_sections = draft["sections"].as_array().ok_or(INVALID_DRAFT)?;
+        let mut evidence = Vec::new();
+        let mut detail = Vec::new();
+        for section in source_sections {
+            detail.push(section["body"].as_str().ok_or(INVALID_DRAFT)?);
+            for id in section["evidenceIds"].as_array().ok_or(INVALID_DRAFT)? {
+                if evidence.len() < 8 && !evidence.contains(&id) {
+                    evidence.push(id);
+                }
+            }
+        }
+        Ok(json!({
+            "heading": format!("{}–{} · {name}", super::course_export::display_time(start), super::course_export::display_time(end)),
+            "body": detail.join("\n\n"),
+            "evidenceIds": evidence,
+        }))
+    }).collect::<Result<Vec<_>>>()?;
+
+    let quiz_groups = drafts
+        .iter()
+        .filter_map(|(_, draft)| draft["quiz"].as_array().filter(|quiz| !quiz.is_empty()))
+        .collect::<Vec<_>>();
+    let picks = sample_positions(quiz_groups.len(), 5).collect::<Vec<_>>();
+    let mut quiz = Vec::new();
+    let mut seen_questions = HashSet::new();
+    for index in 0..5 {
+        for group in &picks {
+            if let Some(question) = quiz_groups[*group].get(index) {
+                let prompt = question["prompt"].as_str().ok_or(INVALID_DRAFT)?;
+                if quiz.len() < 5 && seen_questions.insert(prompt.to_lowercase()) {
+                    quiz.push(question);
+                }
+            }
+        }
+    }
+    if quiz.len() < 3 {
+        quiz.clear();
+    }
+    Ok(
+        json!({ "title": title, "summary": summary, "objectives": objectives, "sections": sections, "quiz": quiz }),
+    )
+}
+
+fn sample_positions(total: usize, maximum: usize) -> impl Iterator<Item = usize> {
+    let count = total.min(maximum);
+    (0..count).map(move |index| index * total.saturating_sub(1) / count.saturating_sub(1).max(1))
 }
 
 #[cfg(test)]

@@ -341,6 +341,23 @@ fn citations(
     )?;
     let mut output = Vec::with_capacity(ids.len());
     for id in ids {
+        if id.starts_with("chunk:") {
+            if let Some(cue) = super::generation::chunk_citation(db, lesson_id, id)? {
+                let start_ms = cue["startMs"]
+                    .as_i64()
+                    .ok_or("A saved citation has no start time.")?;
+                let end_ms = cue["endMs"]
+                    .as_i64()
+                    .ok_or("A saved citation has no end time.")?;
+                output.push(Citation {
+                    start_ms,
+                    end_ms,
+                    source_url: source.at(start_ms),
+                    ai_derived: cue["aiDerived"].as_bool(),
+                });
+            }
+            continue;
+        }
         if let Some((lesson, position)) =
             id.strip_prefix("video:").and_then(|id| id.split_once(':'))
         {
@@ -544,7 +561,7 @@ fn literal(text: &str) -> String {
     escaped
 }
 
-fn display_time(ms: i64) -> String {
+pub(super) fn display_time(ms: i64) -> String {
     let secs = ms / 1000;
     let mut label = if secs >= 3600 {
         format!("{}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)

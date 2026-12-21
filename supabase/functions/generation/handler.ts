@@ -35,9 +35,20 @@ export interface Job {
 }
 
 export interface GenerationDependencies {
-  authenticate: (token: string) => Promise<string | null>;
-  aiAllowed: (user: string) => boolean;
+  authenticate: (
+    token: string,
+  ) => Promise<{ userId: string; aiApproved: boolean } | null>;
   create: (user: string, key: string, input: GenerationInput) => Promise<Job>;
+  createReclaimable?: (
+    user: string,
+    key: string,
+    input: GenerationInput,
+  ) => Promise<Job>;
+  acknowledgeResult?: (
+    user: string,
+    job: string,
+    key: string,
+  ) => Promise<{ acknowledged: true }>;
   read: (user: string, job: string) => Promise<Job>;
   activeJob?: (user: string) => Promise<Job | null>;
   reserve: (
@@ -70,7 +81,7 @@ export interface GenerationDependencies {
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const routePattern =
-  /^\/(?:functions\/v1\/)?generation\/jobs(?:\/([0-9a-fA-F-]+)(?:\/(step|cancel))?)?$/;
+  /^\/(?:functions\/v1\/)?generation\/jobs(?:\/([0-9a-fA-F-]+)(?:\/(step|cancel|ack))?)?$/;
 const capabilitiesRoute = /^\/(?:functions\/v1\/)?generation\/capabilities$/;
 const activeJobRoute = /^\/(?:functions\/v1\/)?generation\/jobs\/active$/;
 const tutorRoute = /^\/(?:functions\/v1\/)?generation\/tutor$/;
@@ -84,6 +95,7 @@ const statuses = {
   METHOD_NOT_ALLOWED: 405,
   EXPIRED: 403,
   CONFLICT: 409,
+  RESULT_ACKNOWLEDGED: 410,
   VALIDATION_FAILED: 400,
   VIDEO_UNAVAILABLE: 422,
   STORAGE_LIMIT: 507,
@@ -246,13 +258,16 @@ export function generationHandler(deps: GenerationDependencies) {
       const token = /^Bearer ([\w-]+\.[\w-]+\.[\w-]+)$/i.exec(
         authorization,
       )?.[1];
-      const user = token && token.length <= 8192
+      const account = token && token.length <= 8192
         ? await deps.authenticate(token)
         : null;
-      if (!user || !uuid.test(user)) throw new RouteError("AUTH_REQUIRED");
-      const approved = deps.aiAllowed(user);
+      if (!account || !uuid.test(account.userId)) {
+        throw new RouteError("AUTH_REQUIRED");
+      }
+      const { userId: user, aiApproved: approved } = account;
       if (
-        !approved && (tutor || videoTutor || videoEvidence || action === "step" ||
+        !approved &&
+        (tutor || videoTutor || videoEvidence || action === "step" ||
           (route && !jobId))
       ) throw new RouteError("AI_APPROVAL_REQUIRED");
 
@@ -265,6 +280,9 @@ export function generationHandler(deps: GenerationDependencies) {
           chapterContextV1: true,
           chapterQuizV1: true,
           ...(deps.activeJob ? { activeJobV1: true } : {}),
+          ...(deps.createReclaimable && deps.acknowledgeResult
+            ? { chunkResultAckV1: true }
+            : {}),
           ...(approved && deps.enabled && deps.tutor ? { tutorV1: true } : {}),
           ...(videoAllowed && deps.videoTutor ? { videoTutorV1: true } : {}),
           ...(videoAllowed && deps.videoEvidence
@@ -321,8 +339,14 @@ export function generationHandler(deps: GenerationDependencies) {
         return json(await deps.videoEvidence(user, input));
       }
       if (!jobId) {
-        const { idempotencyKey, input } = await readObject(request);
-        if (typeof idempotencyKey !== "string" || !uuid.test(idempotencyKey)) {
+        const { idempotencyKey, input, reclaimAfterSave } = await readObject(
+          request,
+        );
+        if (
+          typeof idempotencyKey !== "string" || !uuid.test(idempotencyKey) ||
+          (reclaimAfterSave !== undefined &&
+            typeof reclaimAfterSave !== "boolean")
+        ) {
           throw new RouteError("VALIDATION_FAILED");
         }
         const normalized = normalizeGenerationInput(input);
@@ -332,12 +356,22 @@ export function generationHandler(deps: GenerationDependencies) {
         ) {
           throw new RouteError("GENERATION_DISABLED");
         }
+        const create = reclaimAfterSave ? deps.createReclaimable : deps.create;
+        if (!create) throw new RouteError("GENERATION_DISABLED");
         return json({
-          job: jobView(await deps.create(user, idempotencyKey, normalized)),
+          job: jobView(await create(user, idempotencyKey, normalized)),
         });
       }
       if (action === "step") return await step(deps, user, jobId);
       if (action === "cancel") return jobReply(await deps.cancel(user, jobId));
+      if (action === "ack") {
+        if (!deps.acknowledgeResult) throw new RouteError("NOT_FOUND");
+        const { idempotencyKey } = await readObject(request, 512);
+        if (typeof idempotencyKey !== "string" || !uuid.test(idempotencyKey)) {
+          throw new RouteError("VALIDATION_FAILED");
+        }
+        return json(await deps.acknowledgeResult(user, jobId, idempotencyKey));
+      }
       return jobReply(await deps.read(user, jobId));
     } catch (error) {
       const code =

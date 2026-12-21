@@ -67,7 +67,7 @@ Sign in and open **Cloud lesson draft → Lesson tutor** on a chapter with autho
 
 ### Link-only tutor preview
 
-Apply the video tutor quota migration and deploy the generation function to an eligible Free test project. Keep Gemini billing unlinked. Set `COUSREDETECTIVE_AI_APPROVED_USERS` in Edge Function secrets to a comma-separated list of approved Supabase Auth user IDs for caption and link-only AI. The function falls back to `COUSREDETECTIVE_VIDEO_TUTOR_USERS` when the new setting is absent. Review eligibility and Free quotas before approving a confirmed email. Existing users can sign out and sign back in to refresh feature availability. [Email approval procedure](../docs/managed-cloud-release.md#approve-a-learner-for-free-cloud-ai)
+Apply the video tutor quota migration and deploy the generation function to an eligible Free test project. Keep Gemini billing unlinked. Set `COUSREDETECTIVE_AI_APPROVED_EMAILS` in Edge Function secrets to the comma-separated email roster for eligible learners. With Supabase email confirmation enabled, rostered users gain access when they confirm their address and sign in. Manual UUID approval is also supported through `COUSREDETECTIVE_AI_APPROVED_USERS`, with `COUSREDETECTIVE_VIDEO_TUTOR_USERS` as the fallback. [Email approval procedure](../docs/managed-cloud-release.md#approve-a-learner-for-free-cloud-ai)
 
 Import a public YouTube course without a caption file. Open its tutor and ask a chapter-specific question. For a long chapter, choose the starting point of the video window. After giving consent, submit and replay a timestamp labeled as AI-derived. Test an unsupported question and an unavailable video, and verify that the course still opens offline. [Gemini public YouTube input](https://aistudio.google.com/docs/video-understanding#youtube)
 
@@ -78,6 +78,14 @@ Gemini receives the public YouTube URL, the question and the bounds of a process
 The Free implementation uses the same account approval as Ask Tutor for the `videoEvidenceV1` capability. On a link-only chapter, **Analyze video window** sends one consented excerpt of up to two minutes and saves its timestamped observations locally. After separate consent, **Queue draft** and **Generate draft** use the resumable generation workflow. The generated draft may include a quiz when the evidence supports three or more questions. The preview keeps one analyzed window per chapter so saved references remain stable.
 
 The Free NASA smoke test returned a draft with eight citations and three source-checked quiz questions. The live output reopened in the native library and graded offline. Approved testers can run the [installed macOS checklist](../docs/macos-phase-3-4-acceptance.md#5-link-only-draft-and-quiz-on-macos) with their existing account.
+
+### Long chapters within an existing course
+
+In the desktop cloud panel, confirm consent and choose **Generate chapter draft and quiz**. Long or dense captioned chapters use the caption planner’s time and byte budgets. Long link-only chapters use consecutive windows of up to two minutes. The app preserves the original chapter and records each segment and its validated result in SQLite. It runs the next segment while the learner keeps generation open. Pause manually, or use **Resume chapter generation** after a quota or provider pause. A paused run is scoped to the original cloud account and evidence type. Existing legacy drafts remain available through the original workflow.
+
+When the segments finish, the app shows an overview drawn from the generated segment summaries, study sections with replay timestamps, and up to five evidence-linked quiz questions when the material supports them. The app reports segments that yielded no usable evidence. When the backend advertises `chunkResultAckV1`, the desktop acknowledges each chunk after its validated result is saved locally. The server releases the input and result storage and keeps a compact marker to prevent duplicate generation.
+
+Apply migrations `20261221000100_video_evidence_quota.sql` and `20261221000200_acknowledge_chunk_results.sql` before deploying the updated `generation` function. The Free app allows up to 90 video evidence windows per eligible account per Pacific day and shares project RPM, TPM, RPD, concurrency and eight hours of requested video windows per day. Ask Tutor retains its separate limit of ten requests. A ten-hour link-only chapter plans 300 two-minute windows and takes at least four Pacific quota days at the per-account limit. Provider throttling and source availability can extend or block the run. [Gemini video inputs](https://aistudio.google.com/docs/video-understanding#youtube)
 
 ## Deploy on a Supabase Free test project
 

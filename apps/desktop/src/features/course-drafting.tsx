@@ -8,9 +8,16 @@ interface CourseGenerationView {
   progress: {
     total: number
     ready: number
-    next: { title: string; status: string | null; waiting: boolean; retryAt: string | null } | null
+    next: {
+      title: string
+      status: string | null
+      waiting: boolean
+      retryAt: string | null
+      chunkProgress?: { completed: number; total: number }
+    } | null
   }
   error?: string
+  advanced?: boolean
 }
 
 export function CourseDrafting({ courseId, lessonStatus, disabled, onRunningChange, onDraftSaved, onSessionExpired, onConflict, refresh }: {
@@ -95,13 +102,13 @@ export function CourseDrafting({ courseId, lessonStatus, disabled, onRunningChan
         if (!mounted.current) return
         setView(updated)
         setClock(Date.now())
-        const advanced = updated.progress.ready > current.progress.ready
-        if (advanced) onDraftSaved()
+        const chapterReady = updated.progress.ready > current.progress.ready
+        if (chapterReady) onDraftSaved()
         if (updated.error === "CONFLICT") {
           onConflict()
           setError("An unfinished draft may be blocking this course. Check the active draft above.")
         } else if (updated.error) setError(updated.error)
-        if (!advanced || updated.error || updated.progress.next?.waiting) break
+        if ((!chapterReady && !updated.advanced) || updated.error || updated.progress.next?.waiting) break
         current = updated
       }
     } catch (issue) {
@@ -134,9 +141,12 @@ export function CourseDrafting({ courseId, lessonStatus, disabled, onRunningChan
           <>
             <p aria-live="polite">{view.progress.ready} of {view.progress.total} chapter drafts ready.</p>
             {next && <p>{running ? "Working on" : "Next chapter"} {next.title}</p>}
+            {next?.chunkProgress && (
+              <p>{next.chunkProgress.completed} of {next.chunkProgress.total} segments processed.</p>
+            )}
             {next && running && !pausing && <p>Keep this chapter open to continue through the course.</p>}
             {waiting && next?.retryAt && <p>Retry available at <time dateTime={next.retryAt}>{new Date(retryMs).toLocaleString()}</time>.</p>}
-            {pausing && <p role="status">Pausing after the current chapter finishes.</p>}
+            {pausing && <p role="status">{next?.chunkProgress ? "Pausing after the current request finishes." : "Pausing after the current chapter finishes."}</p>}
             {next && !running && (
               <label className="cloud-consent">
                 <input type="checkbox" checked={consent} disabled={disabled || waiting} onChange={(event) => setConsent(event.target.checked)} />
@@ -144,7 +154,9 @@ export function CourseDrafting({ courseId, lessonStatus, disabled, onRunningChan
               </label>
             )}
             {running ? (
-              <Button variant="secondary" disabled={pausing} onClick={() => { stop.current = true; setPausing(true) }}>Pause after this chapter</Button>
+              <Button variant="secondary" disabled={pausing} onClick={() => { stop.current = true; setPausing(true) }}>
+                {next?.chunkProgress ? "Pause generation" : "Pause after this chapter"}
+              </Button>
             ) : next && (
               <Button disabled={disabled || waiting || !consent} onClick={() => void generate()}>
                 {view.progress.ready > 0 || next.status ? "Resume course generation" : "Generate remaining drafts"}

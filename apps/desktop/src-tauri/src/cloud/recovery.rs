@@ -96,6 +96,14 @@ pub async fn cloud_cancel_active_draft(
     let db = library.inner().clone();
     let snapshot = to_value(&job).map_err(|_| INVALID_RESPONSE)?;
     on_database(move || {
+        if db.save_chunk_recovery(
+            &session.project_origin,
+            &session.user_id,
+            &job_id,
+            &snapshot,
+        )? {
+            return Ok(());
+        }
         if let Some(location) =
             db.draft_location(&job_id, &session.project_origin, &session.user_id)?
         {

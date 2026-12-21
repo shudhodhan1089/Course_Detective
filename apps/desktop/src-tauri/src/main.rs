@@ -79,6 +79,8 @@ fn main() {
             cloud::cloud_generation,
             cloud::course_generation_status,
             cloud::course_generation_step,
+            cloud::chapter_chunks::chapter_chunk_status,
+            cloud::chapter_chunks::chapter_chunk_step,
             cloud::local_generation_draft,
             cloud::local_draft_citations,
             network::youtube_reachable,

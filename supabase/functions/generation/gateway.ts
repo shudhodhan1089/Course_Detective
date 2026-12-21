@@ -24,6 +24,7 @@ const rpcErrors = [
   "NOT_FOUND",
   "EXPIRED",
   "CONFLICT",
+  "RESULT_ACKNOWLEDGED",
   "VALIDATION_FAILED",
   "STORAGE_LIMIT",
 ] as const;
@@ -106,20 +107,30 @@ export function generationProjectGateway(
     return value as T;
   }
 
+  const readAccount = async (token: string) => {
+    const response = await request(`${origin}/auth/v1/user`, {
+      headers: { apikey: publishable, authorization: `Bearer ${token}` },
+      redirect: "error",
+      signal: AbortSignal.timeout(8000),
+    });
+    if ([401, 403].includes(response.status)) return null;
+    if (!response.ok) throw new RouteError("INTERNAL_ERROR");
+    const user = await response.json();
+    const id = user?.id;
+    if (user?.is_anonymous === true || typeof id !== "string") return null;
+    const email = typeof user.email === "string" &&
+        typeof user.email_confirmed_at === "string" &&
+        Number.isFinite(Date.parse(user.email_confirmed_at))
+      ? user.email.trim().toLowerCase()
+      : null;
+    return { id, email };
+  };
+
   return {
     rpc,
+    readAccount,
     async authenticate(token: string) {
-      const response = await request(`${origin}/auth/v1/user`, {
-        headers: { apikey: publishable, authorization: `Bearer ${token}` },
-        redirect: "error",
-        signal: AbortSignal.timeout(8000),
-      });
-      if ([401, 403].includes(response.status)) return null;
-      if (!response.ok) throw new RouteError("INTERNAL_ERROR");
-      const user = await response.json();
-      return user?.is_anonymous !== true && typeof user?.id === "string"
-        ? user.id
-        : null;
+      return (await readAccount(token))?.id ?? null;
     },
   };
 }
@@ -130,7 +141,7 @@ export function generationGateway(
 ): GenerationDependencies | null {
   const project = generationProjectGateway(env, request);
   if (!project) return null;
-  const { authenticate, rpc } = project;
+  const { readAccount, rpc } = project;
   const apiKey = env("COUSREDETECTIVE_GEMINI_API_KEY");
   const rpm = quota(env("COUSREDETECTIVE_GEMINI_RPM"));
   const tpm = quota(env("COUSREDETECTIVE_GEMINI_TPM"));
@@ -145,25 +156,32 @@ export function generationGateway(
         /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value)
       ),
   );
-  const aiAllowed = (user: string) => approvedUsers.has(user.toLowerCase());
-  const videoTutorAllowed = (user: string) => enabled && aiAllowed(user);
+  const approvedEmails = new Set(
+    (env("COUSREDETECTIVE_AI_APPROVED_EMAILS") ?? "").split(",")
+      .map((email) => email.trim().toLowerCase())
+      .filter((email) => /^[^@\s]+@[^@\s]+$/.test(email)),
+  );
 
   async function withTutorLease<T>(
     user: string,
     units: number,
     generate: () => Promise<T>,
-    videoSeconds?: number,
+    video?: { seconds: number; purpose: "tutor" | "evidence" },
   ): Promise<T> {
-    const video = videoSeconds !== undefined;
+    const reserveRoute = video?.purpose === "evidence"
+      ? "reserve_video_evidence_request"
+      : video
+      ? "reserve_video_tutor_request"
+      : "reserve_tutor_request";
     const reservation = await rpc<{ leaseId: string } | { retryAt: string }>(
-      video ? "reserve_video_tutor_request" : "reserve_tutor_request",
+      reserveRoute,
       {
         p_user_id: user,
         p_rpm: rpm,
         p_tpm: tpm,
         p_rpd: rpd,
         p_input_units: units,
-        ...(video ? { p_video_seconds: videoSeconds } : {}),
+        ...(video ? { p_video_seconds: video.seconds } : {}),
       },
     );
     if (!("leaseId" in reservation)) {
@@ -214,14 +232,33 @@ export function generationGateway(
   }
 
   return {
-    authenticate,
+    async authenticate(token) {
+      const account = await readAccount(token);
+      if (!account) return null;
+      return {
+        userId: account.id,
+        aiApproved: approvedUsers.has(account.id.toLowerCase()) ||
+          (account.email !== null && approvedEmails.has(account.email)),
+      };
+    },
     enabled,
-    aiAllowed,
     create: (user, key, input) =>
       rpc<Job>("create_generation_job", {
         p_user_id: user,
         p_idempotency_key: key,
         p_input: input,
+      }),
+    createReclaimable: (user, key, input) =>
+      rpc<Job>("create_reclaimable_generation_job", {
+        p_user_id: user,
+        p_idempotency_key: key,
+        p_input: input,
+      }),
+    acknowledgeResult: (user, job, key) =>
+      rpc<{ acknowledged: true }>("acknowledge_generation_result", {
+        p_user_id: user,
+        p_job_id: job,
+        p_idempotency_key: key,
       }),
     read: (user, job) =>
       rpc<Job>("read_generation_job", { p_user_id: user, p_job_id: job }),
@@ -274,9 +311,9 @@ export function generationGateway(
         () => generateTutorAnswer({ apiKey, input, fetcher: request }),
       );
     },
-    videoTutorAllowed,
+    videoTutorAllowed: () => enabled,
     async videoTutor(user, input) {
-      if (!apiKey || !videoTutorAllowed(user)) {
+      if (!enabled || !apiKey) {
         throw new RouteError("GENERATION_DISABLED");
       }
       const units = estimateVideoTutorUnits(input);
@@ -285,11 +322,11 @@ export function generationGateway(
         user,
         units,
         () => generateVideoTutorAnswer(apiKey, input, request),
-        videoTutorSeconds(input),
+        { seconds: videoTutorSeconds(input), purpose: "tutor" },
       );
     },
     async videoEvidence(user, window) {
-      if (!apiKey || !videoTutorAllowed(user)) {
+      if (!enabled || !apiKey) {
         throw new RouteError("GENERATION_DISABLED");
       }
       const units = estimateVideoEvidenceUnits(window);
@@ -298,7 +335,7 @@ export function generationGateway(
         user,
         units,
         () => extractVideoEvidence(apiKey, window, request),
-        videoTutorSeconds(window),
+        { seconds: videoTutorSeconds(window), purpose: "evidence" },
       );
     },
   };

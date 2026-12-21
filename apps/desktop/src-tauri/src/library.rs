@@ -12,6 +12,7 @@ use crate::transcript::{Format, MAX_TIMESTAMP_MS};
 
 mod caption_import;
 mod chapters;
+pub(crate) mod chunk_generation;
 mod course_export;
 mod course_generation;
 mod flashcards;
@@ -39,7 +40,7 @@ pub use quizzes::{LessonQuiz, QuizGrade};
 pub use study_activity::StudyActivity;
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 const MAX_LABEL_LENGTH: usize = 240;
 
 #[derive(Debug)]
@@ -224,6 +225,9 @@ impl Library {
         if version < 12 {
             transaction
                 .execute_batch(include_str!("../migrations/012_video_study_evidence.sql"))?;
+        }
+        if version < 13 {
+            transaction.execute_batch(include_str!("../migrations/013_chapter_chunks.sql"))?;
             transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         transaction.commit()?;

@@ -169,6 +169,23 @@ pub(super) fn saved_quiz(
         return Ok(None);
     };
     let questions: Vec<QuizQuestion> = serde_json::from_str(&payload).map_err(|_| INVALID_QUIZ)?;
+    if questions.iter().all(|question| {
+        question
+            .evidence_ids
+            .iter()
+            .all(|id| id.starts_with("chunk:"))
+    }) {
+        let mut evidence = HashSet::new();
+        for id in questions.iter().flat_map(|question| &question.evidence_ids) {
+            if super::generation::chunk_citation(connection, lesson_id, id)?.is_some() {
+                evidence.insert(id.as_str());
+            }
+        }
+        if !validate_quiz(&questions, &evidence) {
+            return Err(INVALID_QUIZ.into());
+        }
+        return Ok(Some(SavedQuiz { id, questions }));
+    }
     let input = if video {
         super::video_study::video_generation_input(connection, course_id, lesson_id)?
     } else {

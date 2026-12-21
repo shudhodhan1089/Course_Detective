@@ -9,6 +9,8 @@ import { Cloud, LogOut, RefreshCw } from "lucide-react"
 import { Button, formatTime, parseTime } from "../components/ui"
 import { describeError } from "../stores/library"
 import { CourseDrafting } from "./course-drafting"
+import { ChapterDrafting } from "./chapter-drafting"
+import type { ChapterChunkStatus } from "./chapter-drafting"
 import { CaptionReferences, useLessonCitations } from "./lesson-citations"
 import "../theme/cloud-generation.css"
 
@@ -167,6 +169,8 @@ function LessonGeneration({ courseId, lessonId, chapterCount, startSeconds, endS
   const [consent, setConsent] = useState(false)
   const [clock, setClock] = useState(Date.now)
   const [courseRunning, setCourseRunning] = useState(false)
+  const [chunkRunning, setChunkRunning] = useState(false)
+  const [chunkProgress, setChunkProgress] = useState<ChapterChunkStatus | null>()
   const [draftRevision, setDraftRevision] = useState(0)
   const [videoWindow, setVideoWindow] = useState<StudyWindow | null>()
   const [videoAvailable, setVideoAvailable] = useState(false)
@@ -176,6 +180,7 @@ function LessonGeneration({ courseId, lessonId, chapterCount, startSeconds, endS
   const chapterEndMs = Math.round(endSeconds * 1000)
   const validVideoStart = Number.isSafeInteger(videoStartMs) && videoStartMs >= Math.round(startSeconds * 1000) && videoStartMs < chapterEndMs
   const hasEvidence = hasCaptions || Boolean(videoWindow)
+  const legacyGeneration = chunkProgress === null
   const actionInProgress = useRef<{ id: number; task: Operation } | null>(null)
   const nextActionId = useRef(0)
   const retryMs = job?.retryAt ? Date.parse(job.retryAt) : NaN
@@ -183,6 +188,7 @@ function LessonGeneration({ courseId, lessonId, chapterCount, startSeconds, endS
   const expireCourseSession = useCallback(() => {
     setSession(null)
     setJob(undefined)
+    setChunkProgress(undefined)
     setRecovery(0)
     setError("Sign in to the cloud again to continue.")
   }, [])
@@ -210,7 +216,17 @@ function LessonGeneration({ courseId, lessonId, chapterCount, startSeconds, endS
   }, [courseId, lessonId])
 
   useEffect(() => {
-    if (!session || !online || hasCaptions || accountBlocked) return
+    if (chunkRunning || courseRunning) return
+    let active = true
+    void invoke<ChapterChunkStatus | null>("chapter_chunk_status", { courseId, lessonId }).then(
+      (value) => { if (active) setChunkProgress(value ?? null) },
+      () => { if (active) setChunkProgress(null) },
+    )
+    return () => { active = false }
+  }, [courseId, lessonId, hasCaptions, session, courseRunning, chunkRunning, statusRefresh])
+
+  useEffect(() => {
+    if (!session || !online || (hasCaptions && chunkProgress?.source !== "video") || accountBlocked) return
     let active = true
     setVideoAvailable(false)
     void invoke<boolean>("video_study_available").then(
@@ -218,7 +234,7 @@ function LessonGeneration({ courseId, lessonId, chapterCount, startSeconds, endS
       () => { if (active) setVideoAvailable(false) },
     )
     return () => { active = false }
-  }, [session, online, hasCaptions, accountBlocked])
+  }, [session, online, hasCaptions, accountBlocked, chunkProgress?.source])
 
   useEffect(() => {
     let active = true
@@ -238,7 +254,7 @@ function LessonGeneration({ courseId, lessonId, chapterCount, startSeconds, endS
   }, [])
 
   useEffect(() => {
-    if (!session || accountBlocked || !online || !hasEvidence || courseRunning || actionInProgress.current) {
+    if (!legacyGeneration || !session || accountBlocked || !online || !hasEvidence || courseRunning || actionInProgress.current) {
       setChecking(false)
       return
     }
@@ -261,7 +277,7 @@ function LessonGeneration({ courseId, lessonId, chapterCount, startSeconds, endS
       if (active) setChecking(false)
     })
     return () => { active = false }
-  }, [courseId, lessonId, session, accountBlocked, online, hasEvidence, courseRunning, onDraftSaved, statusRefresh])
+  }, [courseId, lessonId, session, accountBlocked, online, hasEvidence, legacyGeneration, courseRunning, onDraftSaved, statusRefresh])
 
   useEffect(() => {
     if (!Number.isFinite(retryMs) || retryMs <= Date.now()) return
@@ -273,7 +289,7 @@ function LessonGeneration({ courseId, lessonId, chapterCount, startSeconds, endS
   async function run<T>(task: Operation, perform: () => Promise<T>, apply: (result: T) => void, failure: (issue: unknown) => string) {
     const current = actionInProgress.current
     const interrupting = task === "cancel" && current?.task === "step"
-    if ((current && !interrupting) || checking || courseRunning) return
+    if ((current && !interrupting) || checking || courseRunning || chunkRunning) return
     const id = ++nextActionId.current
     actionInProgress.current = { id, task }
     setOperation(task)
@@ -322,6 +338,7 @@ function LessonGeneration({ courseId, lessonId, chapterCount, startSeconds, endS
       return connected
     }, (connected) => {
       setJob(undefined)
+      setChunkProgress(undefined)
       setAccountBlocked(false)
       setDeletedAccount(false)
       setRecovery(0)
@@ -334,6 +351,7 @@ function LessonGeneration({ courseId, lessonId, chapterCount, startSeconds, endS
     void run("sign-out", () => invoke("cloud_sign_out"), () => {
       setSession(null)
       setJob(undefined)
+      setChunkProgress(undefined)
       setConsent(false)
       setAccountBlocked(false)
       setRecovery(0)
@@ -373,15 +391,17 @@ function LessonGeneration({ courseId, lessonId, chapterCount, startSeconds, endS
   const canCreate = job === null || job?.status === "failed" || job?.status === "cancelled"
   const active = job?.status === "queued" || job?.status === "generating" || job?.status === "paused_quota"
   const lessonBusy = operation !== null || checking
-  const busy = lessonBusy || courseRunning
-  const returnedDraft = job?.status === "ready" ? job.result : null
+  const busy = lessonBusy || courseRunning || chunkRunning
+  const captionChunks = chunkProgress?.source ? chunkProgress.source === "captions" : hasCaptions
+  const returnedDraft = legacyGeneration && job?.status === "ready" ? job.result : null
   const displayedDraft = draft ?? (isDraft(returnedDraft) ? returnedDraft : null)
 
   return (
     <section className="cloud-generation panel" aria-labelledby={headingId}>
       <header className="cloud-heading">
         <h2 id={headingId}><Cloud size={20} aria-hidden /> {hasCaptions ? "Cloud lesson draft" : "Cloud study tools"}</h2>
-        {online && session && job && <span className="cloud-status">{statusLabels[job.status]}</span>}
+        {online && session && legacyGeneration && job && <span className="cloud-status">{statusLabels[job.status]}</span>}
+        {chunkProgress?.status === "ready" && <span className="cloud-status">{draft ? "Draft ready" : "Segments processed"}</span>}
       </header>
       <div className="cloud-messages">
         {!online && <p>Cloud generation is paused while offline. Saved drafts are available on this device.</p>}
@@ -410,6 +430,7 @@ function LessonGeneration({ courseId, lessonId, chapterCount, startSeconds, endS
             onBlocked={setAccountBlocked} onDeleted={() => {
               setSession(null)
               setJob(undefined)
+              setChunkProgress(undefined)
               setConsent(false)
               setAccountBlocked(false)
               setRecovery(0)
@@ -427,8 +448,13 @@ function LessonGeneration({ courseId, lessonId, chapterCount, startSeconds, endS
         }} />
       )}
 
-      {!hasCaptions && videoWindow && <p role="status">AI-derived evidence saved for {formatTime(videoWindow.startMs / 1000)}–{formatTime(videoWindow.endMs / 1000)}.</p>}
-      {online && !hasCaptions && session && !accountBlocked && videoAvailable && videoWindow === null && (
+      {chunkProgress && <ChapterDrafting courseId={courseId} lessonId={lessonId} progress={chunkProgress}
+        hasCaptions={captionChunks} available={online && Boolean(session) && !accountBlocked && (captionChunks || videoAvailable)}
+        disabled={lessonBusy || courseRunning} onStatus={setChunkProgress} onRunningChange={setChunkRunning}
+        onDraftSaved={updateCourseDraft} onSessionExpired={expireCourseSession} onConflict={showRecovery} />}
+
+      {legacyGeneration && !hasCaptions && videoWindow && <p role="status">AI-derived evidence saved for {formatTime(videoWindow.startMs / 1000)}–{formatTime(videoWindow.endMs / 1000)}.</p>}
+      {legacyGeneration && online && !hasCaptions && session && !accountBlocked && videoAvailable && videoWindow === null && (
         <div className="cloud-checkpoint">
           <p>Analyze up to two minutes of this chapter to prepare evidence for a lesson draft and quiz.</p>
           {endSeconds - startSeconds > 120 && (
@@ -444,7 +470,7 @@ function LessonGeneration({ courseId, lessonId, chapterCount, startSeconds, endS
           <Button onClick={analyzeVideo} disabled={!analysisConsent || !validVideoStart || busy}>Analyze video window</Button>
         </div>
       )}
-      {online && hasEvidence && session && !accountBlocked && (
+      {legacyGeneration && online && hasEvidence && session && !accountBlocked && (
         <div className="cloud-checkpoint">
           {job && (
             <div className="cloud-job-summary" aria-live="polite">
@@ -475,7 +501,7 @@ function LessonGeneration({ courseId, lessonId, chapterCount, startSeconds, endS
       )}
 
       {online && hasCaptions && session && !accountBlocked && chapterCount > 1 && (
-        <CourseDrafting courseId={courseId} lessonStatus={job?.status} disabled={lessonBusy} onRunningChange={setCourseRunning}
+        <CourseDrafting courseId={courseId} lessonStatus={legacyGeneration ? job?.status : undefined} disabled={lessonBusy || chunkRunning} onRunningChange={setCourseRunning}
           onDraftSaved={updateCourseDraft} onSessionExpired={expireCourseSession} onConflict={showRecovery} refresh={statusRefresh} />
       )}
 

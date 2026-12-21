@@ -8,6 +8,11 @@ interface Citation {
   startMs: number
   endMs: number
   text: string
+  aiDerived?: boolean
+}
+
+function isAiDerived(reference: Citation) {
+  return reference.aiDerived ?? reference.id.startsWith("video:")
 }
 
 export function useLessonCitations(courseId: string, lessonId: string, evidenceIds: string[]) {
@@ -41,11 +46,14 @@ export function CaptionReferences({ evidenceIds, citations, canReplay, onReplay 
     return caption ? [caption] : []
   })
   if (!captions.length) return null
-  const fromVideo = captions.every((reference) => reference.id.startsWith("video:"))
+  const label = captions.every(isAiDerived) ? "AI-derived video evidence"
+    : captions.some(isAiDerived) ? "Source references" : "Referenced captions"
 
   return (
-    <ul className="draft-evidence" aria-label={fromVideo ? "AI-derived video evidence" : "Referenced captions"}>
-      {captions.map(({ id, startMs, endMs, text }) => {
+    <ul className="draft-evidence" aria-label={label}>
+      {captions.map((reference) => {
+        const { id, startMs, endMs, text } = reference
+        const fromVideo = isAiDerived(reference)
         const start = formatTime(startMs / 1000)
         const end = formatTime(endMs / 1000)
         return (
