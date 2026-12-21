@@ -137,15 +137,16 @@ export function generationGateway(
   const rpd = quota(env("COUSREDETECTIVE_GEMINI_RPD"));
   const enabled = env("COUSREDETECTIVE_GEMINI_BILLING_UNLINKED") === "true" &&
     Boolean(apiKey && rpm && tpm && rpd);
-  const videoUsers = new Set(
-    (env("COUSREDETECTIVE_VIDEO_TUTOR_USERS") ?? "").split(",")
+  const approvedUsers = new Set(
+    (env("COUSREDETECTIVE_AI_APPROVED_USERS") ??
+      env("COUSREDETECTIVE_VIDEO_TUTOR_USERS") ?? "").split(",")
       .map((value) => value.trim().toLowerCase())
       .filter((value) =>
         /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value)
       ),
   );
-  const videoTutorAllowed = (user: string) =>
-    enabled && videoUsers.has(user.toLowerCase());
+  const aiAllowed = (user: string) => approvedUsers.has(user.toLowerCase());
+  const videoTutorAllowed = (user: string) => enabled && aiAllowed(user);
 
   async function withTutorLease<T>(
     user: string,
@@ -215,6 +216,7 @@ export function generationGateway(
   return {
     authenticate,
     enabled,
+    aiAllowed,
     create: (user, key, input) =>
       rpc<Job>("create_generation_job", {
         p_user_id: user,

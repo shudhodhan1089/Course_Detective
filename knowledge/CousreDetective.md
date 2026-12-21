@@ -51,7 +51,7 @@ CourseDetective is a macOS and Windows learning application with the Forest Jour
 - [x] Add link-only Ask Tutor behind the managed Free preview. SQL and API fixtures cover quota pauses and unavailable videos. The hosted Free check passed with a clipped window that started after zero. Local native and UI checks covered consent, offline behavior and replay. Built the managed macOS arm64 debug bundle. See [[Source evidence and video playback#YouTube link analysis without caption upload]].
 - [x] Enroll both of the operator's confirmed test accounts in the Free link-only Tutor preview. Verified both IDs match the hosted allowlist and billing stays unlinked.
 - [x] The operator verified the installed macOS link-only Ask Tutor on NASA's launch-poll clip. Both answers and replay times passed.
-- [ ] Verify link-only Ask Tutor in the final Windows installer.
+- [x] The operator reported passing the final Windows installed-app checklist, which included link-only Ask Tutor and evidence replay.
 - [x] Implement a local preview for link-only drafts and quizzes. Analyze one video window, save its timestamped evidence separately, then reuse the existing resumable draft queue and offline quiz grader. Local fixtures cover the full path.
 - [x] Deploy the link-only draft and quiz preview to the Free test project. The uncaptioned NASA clip produced a real draft with eight timestamped citations and three source-checked quiz questions. The native library reopened the draft and graded the quiz offline. See [[Source evidence and video playback#YouTube link analysis without caption upload]].
 - [x] The operator passed draft generation, evidence replay and offline quiz on the installed macOS app using the uncaptioned NASA clip. [macOS checklist](../docs/macos-phase-3-4-acceptance.md#5-link-only-draft-and-quiz-on-macos)
@@ -59,7 +59,7 @@ CourseDetective is a macOS and Windows learning application with the Forest Jour
 - [x] The operator verified link-only placement in the installed macOS app using the saved NASA quiz. The score persisted after reopening offline.
 - [x] Verify the export and sync-layout file round trip offline with real files and two disposable SQLite libraries. The desktop UI fixture covered all three export actions and import with cancellation.
 - [x] The operator passed the installed macOS Markdown, JSON and sync-layout file dialogs, including offline layout import. [Native picker checklist](../docs/macos-phase-3-4-acceptance.md#6-offline-export-and-sync-layout-file-pickers)
-- [ ] Verify the file dialogs in the final Windows installer.
+- [x] The operator reported passing the final Windows installed-app checklist, which included offline export and sync-layout import.
 - [x] Verify scheduled Supabase Free cleanup with a disposable identity. The 25-day warning and 30-day access cutoff passed. Cron deleted the Auth identity, queued draft and private sync data. The permanent hourly job succeeded on its first run. See [[Free cloud and account retention#Hosted scheduled cleanup]].
 - [x] Implement opt-in notes and completion sync, conflict copies, durable retries, cross-device sync layouts and consent to restore from local data under a new account.
 - [x] Verify hosted sync across two isolated native desktop libraries and restore under a new disposable account after expiry. Notes, conflict copies, deletion handling and completion passed. Explicit restore consent was required. See [[Free cloud and account retention#Hosted sync and restore]].
@@ -84,7 +84,18 @@ The current macOS release scope is Apple silicon. Intel and universal release ac
 - [x] The operator observed that switching between the Apple silicon and universal bundles on the same macOS account retained the existing courses. Both bundles use one app identifier and keep the library outside the ZIP. [First launch and upgrade checks](../docs/installed-app-acceptance.md#check-first-launch-and-upgrade-on-macos)
 - [x] The operator verified that the packaged Apple silicon build opened to an empty library on a fresh macOS user account. The native regression also verified fresh libraries and retention of existing courses.
 - [x] Simulate the final Windows verifier with the renamed installer. Verified summary paths, installer SHA-256, app version, Windows version and WebView2 version. [One-command verifier](../README.md#one-command-windows-verification)
-- [ ] Run the final Windows x64 verifier and test the installed release candidate. [Final acceptance checklist](../docs/installed-app-acceptance.md)
+- [x] The final Windows x64 verifier passed for CourseDetective `0.1.0` on Windows `10.0.26300.0` with WebView2 `159.0.4402.72`. The transcript confirms 65 Node tests, 65 Rust tests, lint, frontend type checking and the NSIS release build. The installer name and SHA-256 match the summary.
+- [x] The operator installed the Windows release and reported passing the installed-app checks. The NASA clip automatically filled in `0:56`. Reported Windows performance met all three targets: startup under 1 second, peak idle memory 97 MB and lesson playback memory about 205 MB. [Final acceptance checklist](../docs/installed-app-acceptance.md)
+
+### Version 0.1.1 distribution preparation
+
+- [x] Require the managed Supabase project and publishable key for all optimized builds. The `0.1.1` Apple silicon bundle contains the expected public configuration. Users create and confirm their own email account through the app.
+- [x] Deploy the all-AI approval gate on Supabase Free. The existing tester list remains active. A disposable account verified sign-in rejection before email confirmation, sign-in after confirmation, and denial of five AI routes before quota use. [Approval by email](../docs/managed-cloud-release.md#approve-a-learner-for-free-cloud-ai)
+- [x] Add a first-launch privacy and terms screen and bundled font notices. The operator confirmed redistribution rights for the wallpaper and icon. The frontend fixture verified initial consent, persistence, reopening the policy and re-acceptance when the policy version changes.
+- [x] Deploy YouTube embed eligibility checks. The native player requires a positive eligibility response and otherwise offers browser playback. The Free backend still reports `0:56` for NASA and confirms embedding is permitted.
+- [x] Build and verify the refreshed Apple silicon preview ZIP, checksum and local signature. All 67 Node and 65 macOS Rust tests, Clippy, formatting, frontend and Edge Function type checks passed. [Apple silicon 0.1.1 ZIP](../.tmp/phase5/release/CourseDetective-0.1.1-macos-arm64.zip)
+- [ ] Verify the new first-launch and playback flows in the installed `0.1.1` Mac app. Run the real `0.1.1` Windows x64 verifier, install the candidate and record the same smoke tests. The Windows script passed in simulation. [Download handoff](../docs/managed-cloud-release.md#prepare-the-download-page)
+- [ ] Resolve trusted signing, notarization and desktop update delivery before unrestricted public distribution. The current downloads are controlled preview candidates under the zero-cost constraint.
 
 ## CourseDetective rename
 

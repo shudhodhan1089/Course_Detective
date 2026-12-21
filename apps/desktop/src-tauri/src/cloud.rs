@@ -1022,6 +1022,9 @@ fn checked_job(mut job: GenerationJob, expected_id: Option<&str>) -> Result<Gene
 fn generation_error(status: StatusCode, code: Option<&str>) -> &'static str {
     match (status.as_u16(), code) {
         (401, _) => SIGN_IN_AGAIN,
+        (403, Some("AI_APPROVAL_REQUIRED")) => {
+            "Ask the CourseDetective maintainer to approve your confirmed email for cloud AI."
+        }
         (403, Some("EXPIRED")) => {
             "The cloud account expired. Your local learning material is still available."
         }

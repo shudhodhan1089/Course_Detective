@@ -13,6 +13,8 @@ Run this checklist against the release candidate on macOS and during the final W
 1. For a fresh install check, sign in to a separate macOS user account, extract the ZIP, open `CourseDetective.app`, and check that the library is empty before signing in to CourseDetective. Create a disposable course, quit and reopen, and confirm the new course persists.
 2. For an upgrade check, prepare a disposable library and note one existing course and its progress. Quit the app and open the new build from the same macOS user account. Confirm the course and progress are still there. Both the Apple silicon and universal releases use the same application identifier and store the library separately from the app bundle. Re-extracting a ZIP on the same macOS account reopens that library.
 
+On either platform, first launch should show **Privacy and terms**. Confirm both provider links open in the default browser, then select **Agree and continue**. Confirm the dashboard opens, acceptance survives a restart, and **Privacy and terms** remains accessible in the sidebar. Existing libraries should appear after accepting the new policy.
+
 During final Windows acceptance, repeat the upgrade check in a disposable Windows profile if the previous installer is available. Start with a course saved in the earlier package, install the renamed release, and verify the original course and progress. Record which Start menu shortcuts remain and whether they launch the expected app version.
 
 ## Check the local learning flow

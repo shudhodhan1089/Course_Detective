@@ -16,8 +16,13 @@ const errors = {
 } as const;
 
 type ErrorCode = keyof typeof errors;
+type VideoLookup = {
+  metadata: VideoMetadata;
+  publicVideo: boolean;
+  embedAllowed: boolean;
+};
 type Lookup =
-  | { metadata: VideoMetadata; publicVideo: boolean }
+  | VideoLookup
   | { code: ErrorCode };
 
 const provider = "https://www.googleapis.com/youtube/v3/videos";
@@ -41,6 +46,15 @@ function error(code: ErrorCode, retryAfter?: number): Response {
   if (retryAfter !== undefined) headers.set("retry-after", String(retryAfter));
   if (code === "METHOD_NOT_ALLOWED") headers.set("allow", "GET");
   return Response.json({ error: { code } }, { status: errors[code], headers });
+}
+
+function metadataResponse(result: VideoLookup): Response {
+  return Response.json(result.metadata, {
+    headers: {
+      "cache-control": "no-store",
+      "x-coursedetective-embed-allowed": String(result.embedAllowed),
+    },
+  });
 }
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -109,7 +123,7 @@ async function fetchMetadata(
   target.searchParams.set("part", "snippet,contentDetails,status");
   target.searchParams.set(
     "fields",
-    "items(id,snippet(title,channelTitle,liveBroadcastContent),contentDetails(duration),status(privacyStatus))",
+    "items(id,snippet(title,channelTitle,liveBroadcastContent),contentDetails(duration),status(privacyStatus,madeForKids,embeddable))",
   );
   try {
     const response = await fetcher(target, {
@@ -142,7 +156,8 @@ async function fetchMetadata(
     if (items.length === 0) return { code: "SOURCE_UNAVAILABLE" };
     const item = object(items[0]);
     const snippet = object(item?.snippet);
-    const privacy = object(item?.status)?.privacyStatus;
+    const status = object(item?.status);
+    const privacy = status?.privacyStatus;
     if (item?.id !== id) return { code: "METADATA_UNAVAILABLE" };
     if (privacy === "private") return { code: "SOURCE_UNAVAILABLE" };
     if (privacy !== "public" && privacy !== "unlisted") {
@@ -164,6 +179,7 @@ async function fetchMetadata(
     return {
       metadata: { durationSeconds: duration, title, creator },
       publicVideo: privacy === "public",
+      embedAllowed: status?.madeForKids === false && status.embeddable === true,
     };
   } catch {
     return { code: "METADATA_UNAVAILABLE" };
@@ -176,7 +192,7 @@ export function sourceMetadataHandler(
   now: () => number = Date.now,
 ) {
   const key = apiKey?.trim();
-  const cache = new Map<string, { metadata: VideoMetadata; expires: number }>();
+  const cache = new Map<string, { result: VideoLookup; expires: number }>();
   const pending = new Map<string, Promise<Lookup>>();
   let windowEnds = 0;
   let lookups = 0;
@@ -198,9 +214,7 @@ export function sourceMetadataHandler(
     const time = now();
     const cached = cache.get(id);
     if (cached && cached.expires > time) {
-      return Response.json(cached.metadata, {
-        headers: { "cache-control": "no-store" },
-      });
+      return metadataResponse(cached.result);
     }
     if (cached) cache.delete(id);
 
@@ -226,7 +240,7 @@ export function sourceMetadataHandler(
             if (oldest !== undefined) cache.delete(oldest);
           }
           cache.set(id, {
-            metadata: result.metadata,
+            result,
             expires: now() + cacheLifetime,
           });
         } else if ("code" in result && result.code === "METADATA_QUOTA") {
@@ -243,8 +257,6 @@ export function sourceMetadataHandler(
         result.code === "METADATA_QUOTA" ? 60 : undefined,
       );
     }
-    return Response.json(result.metadata, {
-      headers: { "cache-control": "no-store" },
-    });
+    return metadataResponse(result);
   };
 }

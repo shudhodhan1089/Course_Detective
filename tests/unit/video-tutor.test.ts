@@ -130,7 +130,7 @@ function fixture(
 
 test("study evidence uses the approved video budget and validates the returned excerpt", async () => {
   const unapproved = fixture({ allowed: false });
-  assert.equal((await unapproved.sendEvidence()).status, 503);
+  assert.equal((await unapproved.sendEvidence()).status, 403);
   assert.ok(unapproved.calls.every((call) => call === "/auth/v1/user"));
   assert.equal(
     (await fixture().sendEvidence({ ...window, consent: false })).status,
@@ -185,7 +185,7 @@ test("video tutor is scoped to authenticated Free preview accounts and canonical
       (await (await client.capabilities()).json()).videoTutorV1,
       undefined,
     );
-    assert.equal((await client.send()).status, 503);
+    assert.equal((await client.send()).status, options.allowed === false ? 403 : 503);
     assert.ok(client.calls.every((url) => url === "/auth/v1/user"));
   }
   const client = fixture();

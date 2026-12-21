@@ -6,9 +6,9 @@ use url::Url;
 
 use crate::{library::youtube_video_id, transcript::MAX_TIMESTAMP_MS};
 
-const PROJECT_REF: Option<&str> = match option_env!("COUSREDETECTIVE_METADATA_PROJECT_REF") {
+const PROJECT_REF: Option<&str> = match option_env!("COUSREDETECTIVE_SUPABASE_PROJECT_REF") {
     Some(reference) => Some(reference),
-    None => option_env!("COUSREDETECTIVE_SUPABASE_PROJECT_REF"),
+    None => option_env!("COUSREDETECTIVE_METADATA_PROJECT_REF"),
 };
 const MAX_RESPONSE_BYTES: usize = 4 * 1024;
 const MAX_LABEL_CHARS: usize = 240;
@@ -28,7 +28,16 @@ pub async fn lookup_source_metadata(youtube_url: String) -> Result<Option<Source
     let Some(endpoint) = PROJECT_REF.and_then(|project| metadata_url(project, &video_id)) else {
         return Ok(None);
     };
-    Ok(fetch_metadata(endpoint).await)
+    Ok(fetch_metadata(endpoint).await.map(|(metadata, _)| metadata))
+}
+
+pub(crate) async fn allows_embedded_playback(video_id: &str) -> bool {
+    let Some(endpoint) = PROJECT_REF.and_then(|project| metadata_url(project, video_id)) else {
+        return false;
+    };
+    fetch_metadata(endpoint)
+        .await
+        .is_some_and(|(_, embed_allowed)| embed_allowed)
 }
 
 fn metadata_url(project_ref: &str, video_id: &str) -> Option<Url> {
@@ -47,7 +56,7 @@ fn metadata_url(project_ref: &str, video_id: &str) -> Option<Url> {
     Some(url)
 }
 
-async fn fetch_metadata(endpoint: Url) -> Option<SourceMetadata> {
+async fn fetch_metadata(endpoint: Url) -> Option<(SourceMetadata, bool)> {
     let client = CLIENT
         .get_or_init(|| {
             Client::builder()
@@ -73,6 +82,10 @@ async fn fetch_metadata(endpoint: Url) -> Option<SourceMetadata> {
     {
         return None;
     }
+    let embed_allowed = response
+        .headers()
+        .get("x-coursedetective-embed-allowed")
+        .is_some_and(|value| value == "true");
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
         if chunk.len() > MAX_RESPONSE_BYTES - body.len() {
@@ -80,7 +93,7 @@ async fn fetch_metadata(endpoint: Url) -> Option<SourceMetadata> {
         }
         body.extend_from_slice(&chunk);
     }
-    parse_metadata(&body)
+    Some((parse_metadata(&body)?, embed_allowed))
 }
 
 fn parse_metadata(body: &[u8]) -> Option<SourceMetadata> {

@@ -28,4 +28,24 @@ The app bundle is under `src-tauri/target/release/bundle/macos/`. For a universa
 
 The release artifact is `CourseDetective.app`. It uses the existing application identifier and managed Supabase project so previous local libraries and cloud accounts remain accessible under the new name.
 
+Optimized builds fail if the public project reference or publishable key is missing. Learners install the app and either work locally or create an account and confirm their email. The two public build values are packaged into the app. The maintainer supplies them once during packaging.
+
 Use a clean app library to create a local course and open **Sign in or create an account**. Confirm email delivery to a disposable external address, finish signup, and sign in using the same email. Generate a short authorized-caption draft. Verify the quota pause behavior and that the local course opens offline. For draft recovery, leave a draft queued in one course and try to generate another. Open the earlier chapter from the recovery card or confirm cancellation. Retry the new course. Follow the full hosted acceptance checklist before distributing the build. [Phase 3 and 4 acceptance](macos-phase-3-4-acceptance.md)
+
+## Approve a learner for Free cloud AI
+
+Email confirmation enables managed sign-in and optional sync. Cloud AI has a separate account approval so the maintainer can verify eligibility and manage the shared Free quota. Use the preview for eligible adults using the app for professional or business purposes in supported regions. Google's terms require Paid Services for API clients offered to users in the EEA, Switzerland and the United Kingdom. [Gemini use restrictions](https://aistudio.google.com/docs/terms#use-restrictions)
+
+1. Have the learner create an account and open their confirmation email. In **Authentication → Users**, find the email, check that it is confirmed and copy its Auth user ID.
+2. In **Edge Functions → Secrets**, set `COUSREDETECTIVE_AI_APPROVED_USERS` to the complete comma-separated list of approved IDs, including the existing testers you want to retain. When this setting is absent, the function uses the existing `COUSREDETECTIVE_VIDEO_TUTOR_USERS` list. An explicitly empty new list grants no AI access. Store user IDs in Supabase and keep email addresses out of release artifacts.
+3. Have the learner sign out and back in so the app refreshes the available features. Removing an ID stops new AI requests for that account. Local learning, saved drafts, and sync have their own lifecycle.
+
+## Prepare the download page
+
+Publish only artifacts that passed the acceptance checks for the same version. Keep the macOS Apple silicon ZIP and Windows x64 NSIS installer together with their SHA-256 checksums. Build the Windows `0.1.1` artifact using `verify-windows.ps1 -FinalProduct -NoLaunch`, then test the installed build following the shared checklist. The Windows `0.1.0` result establishes the prior candidate. [Installed-app acceptance](installed-app-acceptance.md)
+
+For a controlled preview, use a GitHub release visible to the approved testers or a restricted file share. Use a draft in **Releases → Draft a new release**, choose a version tag matching the source, mark the release as a prerelease, attach both verified installers and their checksums, then publish when the distribution scope is approved. Recipients download the artifact for their platform, open CourseDetective, and can use the installed app with their email and password. [GitHub release steps](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
+
+Describe the current signing status on the download page. The Apple silicon preview is ad-hoc signed and lacks Apple notarization. The Windows NSIS preview is unsigned. Gatekeeper, SmartScreen or Windows Smart App Control may block a download. Trusted public macOS distribution requires an eligible Developer ID and notarization. [Apple notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) · [Windows signing](https://v2.tauri.app/distribute/sign/windows/)
+
+Deploy the matching `source-metadata` Edge Function before sharing `0.1.1`. It checks YouTube's Made for Kids and embeddable flags and returns the decision in a response header so older clients can still read duration. Check that the NASA clip plays in-app and that a blocked or unknown embed can be opened in the browser. The app collects privacy and terms acceptance before mounting study features and keeps the policy accessible from the sidebar. Review and verify a desktop update path before an unrestricted public release. Keep Gemini distribution within the eligibility rules above and the project's Free limits. [YouTube developer policies](https://developers.google.com/youtube/terms/developer-policies)

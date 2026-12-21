@@ -67,7 +67,11 @@
     "dialog:allow-open",
     {
       "identifier": "opener:allow-open-url",
-      "allow": [{"url": "https://www.youtube.com/watch[?]v=*"}]
+      "allow": [
+        {"url": "https://www.youtube.com/watch[?]v=*"},
+        {"url": "https://www.youtube.com/t/terms"},
+        {"url": "https://www.google.com/policies/privacy"}
+      ]
     }
   ]
 }

@@ -10,6 +10,7 @@ import { CreateCourse } from "./features/create-course"
 import { Dashboard, Library } from "./features/overview"
 import { Workspace } from "./features/workspace"
 import { Roadmaps } from "./features/roadmaps"
+import { PrivacyGate, PrivacyLink } from "./features/privacy"
 import { useLibrary } from "./stores/library"
 
 type CourseOrigin = "dashboard" | "library" | "roadmaps"
@@ -71,6 +72,7 @@ function App() {
           <Button variant="secondary" className="sidebar-create" aria-current={screen.kind === "create" ? "page" : undefined} onClick={() => showCreate()}><Plus size={18} aria-hidden /> New course</Button>
         </nav>
         <div className="sidebar-footer">
+          <PrivacyLink />
           <Button variant="ghost" onClick={() => setLight(!light)} aria-label={light ? "Switch to Forest dim" : "Switch to Forest light"}>
             {light ? <SunDim size={17} aria-hidden /> : <Sun size={17} aria-hidden />}
             <span>Forest {light ? "light" : "dim"}</span>
@@ -97,4 +99,4 @@ function App() {
 
 const root = document.getElementById("root")
 if (!root) throw new Error("Missing application mount point")
-createRoot(root).render(<App />)
+createRoot(root).render(<PrivacyGate><App /></PrivacyGate>)

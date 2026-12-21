@@ -185,6 +185,12 @@ input::placeholder { color: var(--muted); }
 .confirm-dialog::backdrop { background: var(--backdrop); }
 .confirm-dialog p { margin-block: 12px 18px; }
 .dialog-actions { justify-content: flex-end; }
+.privacy-start { max-width: 790px; }
+.privacy-card { padding: clamp(18px, 4vw, 36px); }
+.privacy-copy { display: grid; gap: 12px; margin-block: 16px 20px; }
+.privacy-copy a { color: var(--accent); text-decoration: underline; }
+.privacy-dialog { max-width: min(700px, calc(100vw - 28px)); }
+.privacy-dialog .privacy-copy p { margin: 0; }
 .state-pill { margin-left: 5px; padding: 3px 7px; border-radius: 6px; background: var(--elevated); color: var(--text); font-size: .75rem; }
 
 @media (max-width: 850px) {

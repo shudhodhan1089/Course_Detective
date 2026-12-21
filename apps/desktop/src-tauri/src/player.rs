@@ -65,6 +65,9 @@ pub async fn open_lesson_player(
         start_seconds,
         end_seconds,
     )?;
+    if !crate::source_metadata::allows_embedded_playback(&video_id).await {
+        return Err("In-app playback is unavailable for this video. Choose Open YouTube to watch it in your browser.".to_owned());
+    }
     open_player(app, page).await
 }
 

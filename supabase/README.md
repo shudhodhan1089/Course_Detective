@@ -28,7 +28,7 @@ The automatic splitter accepts a user-entered duration in any build. To enable a
 npx supabase functions deploy source-metadata --use-api
 ```
 
-Managed builds use their packaged Supabase project for duration lookup. Set `COUSREDETECTIVE_METADATA_PROJECT_REF` only when a build needs a different metadata project or a standalone metadata preview. To verify, paste a public recorded YouTube link in **New course → Split by duration** and compare the filled duration with YouTube. Disconnect and verify manual entry still works. The endpoint reads title, creator, and duration, and the app saves the learner's course fields and approved chapter timestamps.
+Managed builds use their packaged Supabase project for duration lookup. `COUSREDETECTIVE_METADATA_PROJECT_REF` is available only as a fallback for builds with no managed project. To verify, paste a public recorded YouTube link in **New course → Split by duration** and compare the filled duration with YouTube. Disconnect and verify manual entry still works. The endpoint reads title, creator, and duration, and the app saves the learner's course fields and approved chapter timestamps. It also checks YouTube's Made for Kids and embeddable fields. The desktop embeds a video only when both fields permit it, and otherwise directs the learner to **Open YouTube**.
 
 ## Job API
 
@@ -67,7 +67,7 @@ Sign in and open **Cloud lesson draft → Lesson tutor** on a chapter with autho
 
 ### Link-only tutor preview
 
-Apply the video tutor quota migration and deploy the generation function to an eligible Free test project. Keep Gemini billing unlinked. To enable the preview, set `COUSREDETECTIVE_VIDEO_TUTOR_USERS` in the Edge Function secrets to a comma-separated list of approved Supabase Auth user UUIDs. Omit the setting to disable the preview. Check the project's current Free quotas and Google's use, age and regional requirements before enrolling a tester. A tester who already signed in should sign out and sign in again to refresh feature availability. Learners use their managed CourseDetective account. [Gemini API terms](https://aistudio.google.com/docs/terms#use-restrictions)
+Apply the video tutor quota migration and deploy the generation function to an eligible Free test project. Keep Gemini billing unlinked. Set `COUSREDETECTIVE_AI_APPROVED_USERS` in Edge Function secrets to a comma-separated list of approved Supabase Auth user IDs for caption and link-only AI. The function falls back to `COUSREDETECTIVE_VIDEO_TUTOR_USERS` when the new setting is absent. Review eligibility and Free quotas before approving a confirmed email. Existing users can sign out and sign back in to refresh feature availability. [Email approval procedure](../docs/managed-cloud-release.md#approve-a-learner-for-free-cloud-ai)
 
 Import a public YouTube course without a caption file. Open its tutor and ask a chapter-specific question. For a long chapter, choose the starting point of the video window. After giving consent, submit and replay a timestamp labeled as AI-derived. Test an unsupported question and an unavailable video, and verify that the course still opens offline. [Gemini public YouTube input](https://aistudio.google.com/docs/video-understanding#youtube)
 
@@ -75,7 +75,7 @@ Gemini receives the public YouTube URL, the question and the bounds of a process
 
 ### Link-only lesson and quiz preview
 
-The deployed Free test implementation uses the same preview allowlist as Ask Tutor for the `videoEvidenceV1` capability. On a link-only chapter, **Analyze video window** sends one consented excerpt of up to two minutes and saves its timestamped observations locally. After separate consent, **Queue draft** and **Generate draft** use the resumable generation workflow. The generated draft may include a quiz when the evidence supports three or more questions. The preview keeps one analyzed window per chapter so saved references remain stable.
+The Free implementation uses the same account approval as Ask Tutor for the `videoEvidenceV1` capability. On a link-only chapter, **Analyze video window** sends one consented excerpt of up to two minutes and saves its timestamped observations locally. After separate consent, **Queue draft** and **Generate draft** use the resumable generation workflow. The generated draft may include a quiz when the evidence supports three or more questions. The preview keeps one analyzed window per chapter so saved references remain stable.
 
 The Free NASA smoke test returned a draft with eight citations and three source-checked quiz questions. The live output reopened in the native library and graded offline. Approved testers can run the [installed macOS checklist](../docs/macos-phase-3-4-acceptance.md#5-link-only-draft-and-quiz-on-macos) with their existing account.
 

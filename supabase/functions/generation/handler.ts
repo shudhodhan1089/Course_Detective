@@ -36,6 +36,7 @@ export interface Job {
 
 export interface GenerationDependencies {
   authenticate: (token: string) => Promise<string | null>;
+  aiAllowed: (user: string) => boolean;
   create: (user: string, key: string, input: GenerationInput) => Promise<Job>;
   read: (user: string, job: string) => Promise<Job>;
   activeJob?: (user: string) => Promise<Job | null>;
@@ -78,6 +79,7 @@ const videoEvidenceRoute = /^\/(?:functions\/v1\/)?generation\/video-evidence$/;
 const maxBodyBytes = 64 * 1024;
 const statuses = {
   AUTH_REQUIRED: 401,
+  AI_APPROVAL_REQUIRED: 403,
   NOT_FOUND: 404,
   METHOD_NOT_ALLOWED: 405,
   EXPIRED: 403,
@@ -248,7 +250,13 @@ export function generationHandler(deps: GenerationDependencies) {
         ? await deps.authenticate(token)
         : null;
       if (!user || !uuid.test(user)) throw new RouteError("AUTH_REQUIRED");
-      const videoAllowed = deps.enabled &&
+      const approved = deps.aiAllowed(user);
+      if (
+        !approved && (tutor || videoTutor || videoEvidence || action === "step" ||
+          (route && !jobId))
+      ) throw new RouteError("AI_APPROVAL_REQUIRED");
+
+      const videoAllowed = approved && deps.enabled &&
         (videoTutor || videoEvidence || capabilities) &&
         deps.videoTutorAllowed?.(user);
 
@@ -257,7 +265,7 @@ export function generationHandler(deps: GenerationDependencies) {
           chapterContextV1: true,
           chapterQuizV1: true,
           ...(deps.activeJob ? { activeJobV1: true } : {}),
-          ...(deps.enabled && deps.tutor ? { tutorV1: true } : {}),
+          ...(approved && deps.enabled && deps.tutor ? { tutorV1: true } : {}),
           ...(videoAllowed && deps.videoTutor ? { videoTutorV1: true } : {}),
           ...(videoAllowed && deps.videoEvidence
             ? { videoEvidenceV1: true }

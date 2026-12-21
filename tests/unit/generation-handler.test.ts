@@ -51,6 +51,7 @@ function deps(patch: Partial<GenerationDependencies> = {}) {
   return {
     enabled: true,
     authenticate: () => Promise.resolve(user),
+    aiAllowed: () => true,
     create: () => Promise.resolve(queued),
     read: () => Promise.resolve(queued),
     reserve: () =>
@@ -86,6 +87,60 @@ test("anonymous calls do not reach the job store", async () => {
   const response = await handle(call("", "POST", {}, false));
   equal(response.status, 401);
   deepStrictEqual(await response.json(), { error: { code: "AUTH_REQUIRED" } });
+});
+
+test("production approval blocks all AI before job writes or reservations and allows reading and cancellation", async () => {
+  const env: Record<string, string> = {
+    SUPABASE_URL: "https://abcdefghijklmnopqrst.supabase.co",
+    SUPABASE_ANON_KEY: "fixture-publishable",
+    SUPABASE_SERVICE_ROLE_KEY: "fixture-server",
+    COUSREDETECTIVE_GEMINI_API_KEY: "fixture-gemini",
+    COUSREDETECTIVE_GEMINI_RPM: "15",
+    COUSREDETECTIVE_GEMINI_TPM: "250000",
+    COUSREDETECTIVE_GEMINI_RPD: "500",
+    COUSREDETECTIVE_GEMINI_BILLING_UNLINKED: "true",
+    COUSREDETECTIVE_VIDEO_TUTOR_USERS: user.toUpperCase(),
+    COUSREDETECTIVE_AI_APPROVED_USERS: "",
+  };
+  const endpoints: string[] = [];
+  const request: typeof fetch = (url) => {
+    const path = new URL(String(url)).pathname;
+    endpoints.push(path);
+    if (path === "/auth/v1/user") return Promise.resolve(Response.json({ id: user }));
+    if (path.endsWith("/cancel_generation_job")) {
+      return Promise.resolve(Response.json({ ...queued, status: "cancelled" }));
+    }
+    equal(path, "/rest/v1/rpc/read_generation_job");
+    return Promise.resolve(Response.json(queued));
+  };
+  const gateway = generationGateway((name) => env[name], request);
+  if (!gateway) throw new Error("expected gateway");
+  const handle = generationHandler(gateway);
+  const base = prefix.replace(/\/jobs$/, "");
+  const capability = () => new Request(`${base}/capabilities`, {
+    headers: { authorization: "Bearer sample.access.token" },
+  });
+  const { tutorV1, videoTutorV1, videoEvidenceV1 } = await (await handle(capability())).json();
+  deepStrictEqual([tutorV1, videoTutorV1, videoEvidenceV1], [undefined, undefined, undefined]);
+  for (const request of [call(), call(`/${jobId}/step`), ...[
+    "/tutor", "/tutor/video", "/video-evidence",
+  ].map((path) => new Request(base + path, {
+    method: "POST",
+    headers: { authorization: "Bearer sample.access.token" },
+  }))]) {
+    const response = await handle(request);
+    equal(response.status, 403);
+    deepStrictEqual(await response.json(), { error: { code: "AI_APPROVAL_REQUIRED" } });
+  }
+  equal(endpoints.every((path) => path === "/auth/v1/user"), true);
+  equal((await handle(call(`/${jobId}`, "GET"))).status, 200);
+  equal((await handle(call(`/${jobId}/cancel`))).status, 200);
+
+  delete env.COUSREDETECTIVE_AI_APPROVED_USERS;
+  const legacy = generationGateway((name) => env[name], request);
+  if (!legacy) throw new Error("expected gateway");
+  const available = await (await generationHandler(legacy)(capability())).json();
+  deepStrictEqual([available.tutorV1, available.videoTutorV1, available.videoEvidenceV1], [true, true, true]);
 });
 
 test("video-derived drafts require preview access before enqueueing or spending quota", async () => {

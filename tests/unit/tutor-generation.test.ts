@@ -36,6 +36,7 @@ const settings: Record<string, string> = {
   COUSREDETECTIVE_GEMINI_TPM: "250000",
   COUSREDETECTIVE_GEMINI_RPD: "500",
   COUSREDETECTIVE_GEMINI_BILLING_UNLINKED: "true",
+  COUSREDETECTIVE_AI_APPROVED_USERS: userId,
 };
 
 function fixture(options: {

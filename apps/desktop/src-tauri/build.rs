@@ -72,7 +72,9 @@ fn verify_release_configuration() {
     for name in [REQUIRED, PROJECT, KEY] {
         println!("cargo:rerun-if-env-changed={name}");
     }
-    if std::env::var(REQUIRED).as_deref() != Ok("1") {
+    if std::env::var("PROFILE").as_deref() != Ok("release")
+        && std::env::var(REQUIRED).as_deref() != Ok("1")
+    {
         return;
     }
     let project = std::env::var(PROJECT).unwrap_or_default();

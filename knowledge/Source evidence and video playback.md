@@ -14,6 +14,8 @@ See [[Phase 0 evidence and open checks]], [[Desktop architecture]] and [source i
 
 The operator confirmed that **Split by duration** in the renamed installed Mac app automatically filled in `0:56` for NASA's launch poll. [NASA test video](https://www.youtube.com/watch?v=KKuYKc4x5xc)
 
+The final Windows x64 `0.1.0` installer also filled in `0:56` for the same NASA clip, as reported by the operator.
+
 ## YouTube link analysis without caption upload
 
 Google documents a no-charge preview for public YouTube URLs sent directly as video input. Gemini 3.5 Flash-Lite passed the first spoken-evidence check on the short NASA clip below. The official YouTube captions download endpoint requires edit permission on the video. [Gemini video inputs](https://aistudio.google.com/docs/video-understanding#youtube) · [Gemini model](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite) · [YouTube captions.download](https://developers.google.com/youtube/v3/docs/captions/download)

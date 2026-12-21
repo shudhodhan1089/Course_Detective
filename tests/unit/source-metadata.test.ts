@@ -11,6 +11,7 @@ function fetchVideo(
   broadcast = "none",
   privacy = "public",
   id = source,
+  settings: { madeForKids?: boolean; embeddable?: boolean } = {},
 ): Response {
   return Response.json({
     items: [{
@@ -20,7 +21,7 @@ function fetchVideo(
         channelTitle: "The creator",
         liveBroadcastContent: broadcast,
       },
-      status: { privacyStatus: privacy },
+      status: { privacyStatus: privacy, ...settings },
       contentDetails: { duration },
     }],
   });
@@ -58,6 +59,29 @@ test("uses one fixed metadata endpoint and returns sanitized duration and labels
   time += 600_001;
   await handle(request());
   assert.equal(calls, 2);
+});
+
+test("permits an embed only with known eligible status and retains legacy metadata JSON", async () => {
+  for (const [settings, allowed] of [
+    [{ madeForKids: false, embeddable: true }, true],
+    [{ madeForKids: true, embeddable: true }, false],
+    [{ madeForKids: false, embeddable: false }, false],
+    [{ embeddable: true }, false],
+  ] as const) {
+    const handle = sourceMetadataHandler(
+      key,
+      () => Promise.resolve(fetchVideo("PT56S", "none", "public", source, settings)),
+    );
+    for (let call = 0; call < 2; call++) {
+      const response = await handle(request());
+      assert.equal(response.headers.get("x-coursedetective-embed-allowed"), String(allowed));
+      assert.deepEqual(await response.json(), {
+        durationSeconds: 56,
+        title: "A forest course",
+        creator: "The creator",
+      });
+    }
+  }
 });
 
 test("rejects unexpected inputs without requesting Google or requiring a user key", async () => {
